@@ -74,6 +74,8 @@ class WallResult:
     thickness: np.ndarray | None = field(default=None, repr=False, compare=False)
     kind: np.ndarray | None = field(default=None, repr=False, compare=False)
     sample_tris: np.ndarray | None = field(default=None, repr=False, compare=False)
+    # per sample: the index of the mesh triangle it was cut from
+    sample_parent: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     @property
     def min_wall_mm(self) -> float | None:
@@ -81,7 +83,7 @@ class WallResult:
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items()
-                if k not in ("thickness", "kind", "sample_tris")}
+                if k not in ("thickness", "kind", "sample_tris", "sample_parent")}
 
 
 def refine(tris: np.ndarray, max_edge: float) -> np.ndarray:
@@ -157,12 +159,12 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
     thresholds ({"wall": {"min": 1.2}, "skin": {"min": 0.6}}) for which the area thinner
     than that is reported."""
     limits = limits or {}
-    t = mesh.tris[mesh.areas > 1e-12]
-    t = refine(t, resolution)
+    src = np.flatnonzero(mesh.areas > 1e-12)
+    t, parent = refine_tracked(mesh.tris[src], resolution)
     cr = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
     area = 0.5 * np.linalg.norm(cr, axis=1)
     keep = area > 1e-12
-    t, cr, area = t[keep], cr[keep], area[keep]
+    t, cr, area, parent = t[keep], cr[keep], area[keep], src[parent[keep]]
     n = cr / (2.0 * area[:, None])
     p = t.mean(axis=1)
     # Candidates come from ONE search in 6-D, position plus the normal scaled by s: each
@@ -231,7 +233,7 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
                        for lim_name, lim in limits.get(name, {}).items()}
     return WallResult(min_mm=mins, at_mm=ats, thin_area_mm2=areas, max_mm=max_mm,
                       resolution_mm=resolution, edge_pad_mm=edge_pad, samples=len(p),
-                      thickness=thick, kind=kind, sample_tris=t)
+                      thickness=thick, kind=kind, sample_tris=t, sample_parent=parent)
 
 
 def sharp_edges(mesh: Mesh, angle_deg: float = 30.0) -> np.ndarray:

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from .manifold import ManifoldResult, check_manifold
 from .mesh import Mesh
-from .overhang import OverhangResult, check_overhang
+from .overhang import Island, OverhangResult, check_overhang
 from .profiles import Profile
 from .wall import WallResult, check_wall
 
@@ -99,11 +99,10 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True,
     big = [(k, i) for k, i in enumerate(ovh.islands) if i.area_mm2 >= small]
     tiny = [i for i in ovh.islands if i.area_mm2 < small]
     for k, i in big[:SHOWN_SPOTS]:
-        held = ("held nowhere from below" if i.reach_mm is None
-                else f"sticks out {i.reach_mm:.1f} mm")
-        add(Finding(WARNING, "overhang", f"spot {k + 1}: {i.area_mm2:.0f} mm² steeper than "
-                    f"{lim_deg:g}° at ({_fmt3(i.at_mm)}), steepest {i.steepest_deg:.0f}°, "
-                    f"{held}: support, a chamfer, or a bridge"))
+        sev, hint = spot_hint(i, profile)
+        add(Finding(sev, "overhang", f"spot {k + 1}: {i.area_mm2:.0f} mm² steeper than "
+                    f"{lim_deg:g}° at ({_fmt3(i.at_mm)}), steepest {i.steepest_deg:.0f}°: "
+                    f"{hint}"))
     if len(big) > SHOWN_SPOTS:
         rest = big[SHOWN_SPOTS:]
         add(Finding(WARNING, "overhang", f"... and {len(rest)} more spot(s), "
@@ -148,6 +147,37 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True,
                         f"than one line ({profile.line_width_mm:g} mm): the slicer leaves "
                         "those off"))
     return r
+
+
+SHORT_LINES = 2.0     # a spot sticking out no more than this many lines prints as is
+SMALL_HOLE_MM = 8.0   # a round hole lying flat up to this diameter prints as is
+
+
+def spot_hint(i: Island, profile: Profile) -> tuple[str, str]:
+    """``(severity, what to do)`` for one overhang spot, by its kind."""
+    reach = i.reach_mm
+    if (i.kind in ("ledge", "slope") and reach is not None
+            and reach <= SHORT_LINES * profile.line_width_mm):
+        return INFO, f"sticks out only {reach:.1f} mm: prints as is"
+    if i.kind == "hole":
+        d = i.diameter_mm or 0.0
+        if d <= SMALL_HOLE_MM:
+            return INFO, (f"top of a round hole Ø{d:.1f} lying flat: small enough to print"
+                          " as is; a teardrop top makes it clean")
+        return WARNING, f"top of a round hole Ø{d:.1f} lying flat: give it a teardrop top"
+    if i.kind == "foot":
+        return WARNING, (f"rounded bottom edge (R {(i.diameter_mm or 0) / 2:.1f}): use a 45°"
+                         " chamfer instead")
+    if i.kind == "rounded":
+        return WARNING, (f"rounded underside (R {(i.diameter_mm or 0) / 2:.1f}): a 45° "
+                         "chamfer under it, or support")
+    if reach is None:
+        return WARNING, "held nowhere from below: support, or turn the part"
+    if i.kind == "ledge":
+        return WARNING, (f"flat ledge sticking out {reach:.1f} mm: a 45° chamfer under it, "
+                         "or a pillar at its free end to make it a bridge")
+    return WARNING, (f"leans out at {i.steepest_deg:.0f}°, {reach:.1f} mm: make it 45° or "
+                     "steeper, or a 45° chamfer under it")
 
 
 def _fmt3(v) -> str:

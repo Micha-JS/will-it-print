@@ -100,6 +100,43 @@ def ledge(reach: float = 20.0, depth: float = 10.0, height: float = 10.0,
                   (post + reach, height + deck), (0, height + deck)], depth)
 
 
+def holed_block(size: float = 20.0, d: float = 6.0, depth: float = 10.0,
+                segments: int = 32) -> Mesh:
+    """A square block standing on the bed with a round hole of diameter ``d`` straight
+    through it along Y: a hole lying flat. ``segments`` must be a multiple of 8, so the
+    block's corners fall on the rays that build the caps."""
+    if segments % 8:
+        raise ValueError("segments must be a multiple of 8")
+    h = size / 2.0
+    ang = np.arange(segments) * (2 * math.pi / segments)
+    cs, sn = np.cos(ang), np.sin(ang)
+    inner = np.column_stack([h + d / 2 * cs, h + d / 2 * sn])
+    k = h / np.maximum(np.abs(cs), np.abs(sn))           # ray from the centre to the square
+    outer = np.column_stack([h + k * cs, h + k * sn])
+
+    def at(xz, y):
+        return np.column_stack([xz[:, 0], np.full(len(xz), y), xz[:, 1]])
+
+    i0, i1, o0, o1 = at(inner, 0.0), at(inner, depth), at(outer, 0.0), at(outer, depth)
+    tris = []
+    for i in range(segments):
+        j = (i + 1) % segments
+        tris += [[o0[i], o0[j], o1[j]], [o0[i], o1[j], o1[i]]]      # outside
+        tris += [[i0[j], i0[i], i1[i]], [i0[j], i1[i], i1[j]]]      # the bore
+        tris += [[i0[i], o0[j], o0[i]], [i0[i], i0[j], o0[j]]]      # front cap
+        tris += [[i1[i], o1[i], o1[j]], [i1[i], o1[j], i1[j]]]      # back cap
+    return _outward(_drop_degenerate(np.asarray(tris)))
+
+
+def rounded_foot(size: float = 20.0, r: float = 5.0, depth: float = 10.0,
+                 segments: int = 16) -> Mesh:
+    """A block whose bottom edge on one side is rounded with radius ``r``: the rounding
+    hangs over the bed, steeper than 45° near its foot."""
+    arc = [(r - r * math.cos(t), r - r * math.sin(t))
+           for t in np.linspace(0.0, math.pi / 2, segments + 1)]   # (0, r) down to (r, 0)
+    return prism(arc + [(size, 0.0), (size, size), (0.0, size)], depth)
+
+
 def box(size=(10.0, 10.0, 10.0), origin=(0.0, 0.0, 0.0)) -> Mesh:
     sx, sy, sz = size
     return Mesh(extrude([(0, 0), (sx, 0), (sx, sz), (0, sz)], sy).tris + np.asarray(origin))

@@ -30,9 +30,22 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-from .bridge import Bridge, find_bridges, patches, rim
+from .bridge import CEILING_TILT_DEG, Bridge, find_bridges, patches, rim
 from .mesh import Mesh, neighbours, weld
 from .wall import refine_tracked
+
+# What a spot looks like decides what fixes it. Told apart by the spot's normals:
+KINDS = {
+    "ledge": "flat, within 10° of horizontal: the underside of something sticking out",
+    "slope": "flat-ish, leaning out between the limit and 80°",
+    "hole": "curved round a horizontal axis, hollow from below: the top of a round hole "
+            "lying flat",
+    "rounded": "curved round a horizontal axis, bulging down: a rounded underside",
+    "foot": "a rounded underside that reaches down to the bed: a filleted bottom edge",
+}
+CURVED_SPREAD_DEG = 15.0    # a spot whose tilt varies more than this may be a curve
+AXIS_TOLERANCE = 0.2        # |n · axis| for every normal, for a curve round that axis
+FOOT_MM = 0.5               # a rounded spot starting this close to the bed is a foot
 
 
 @dataclass(frozen=True)
@@ -43,6 +56,8 @@ class Island:
     at_mm: list[float]        # a point of the spot, near its middle
     z_mm: float               # its lowest point, above the bed
     reach_mm: float | None    # how far it sticks out from a held edge; None: held nowhere
+    kind: str = "slope"       # ledge, slope, hole, rounded or foot: see KINDS
+    diameter_mm: float | None = None   # hole, rounded, foot: the diameter of the curve
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -141,21 +156,53 @@ def _islands(mesh: Mesh, steep: np.ndarray, angle: np.ndarray, loose: np.ndarray
         cen = t[spot].mean(axis=1)
         mid = (cen * a[spot, None]).sum(axis=0) / max(a[spot].sum(), 1e-30)
         at = cen[np.argmin(np.linalg.norm(cen - mid, axis=1))]
-        seg_a, seg_b, held = rim(spot, steep, nb, faces, verts, hangs)
+        seg_a, seg_b, held = rim(spot, steep, nb, faces, verts, hangs, bed_z=z_bed)
         reach = None
         if held.any():
             small, _ = refine_tracked(t[spot], resolution)
             pts = np.unique(small.reshape(-1, 3)[:, :2], axis=0)
             reach = float(_dist_to_segments(pts, seg_a[held, :2], seg_b[held, :2]).max())
+        z_low = float(t[spot][:, :, 2].min() - z_bed)
+        kind, diam = _kind(mesh.normals[spot], cen, a[spot], angle[spot], z_low)
         found.append((spot, Island(area_mm2=float(w.sum()),
                                    steepest_deg=float(np.nanmax(angle[spot])),
                                    at_mm=[float(x) for x in at],
-                                   z_mm=float(t[spot][:, :, 2].min() - z_bed),
-                                   reach_mm=reach)))
+                                   z_mm=z_low, reach_mm=reach, kind=kind,
+                                   diameter_mm=diam)))
     found.sort(key=lambda f: -f[1].area_mm2)
     for k, (spot, _) in enumerate(found):
         island[spot] = k
     return [f[1] for f in found], island
+
+
+def _kind(n: np.ndarray, c: np.ndarray, w: np.ndarray, tilt: np.ndarray,
+          z_low: float) -> tuple[str, float | None]:
+    """Which of ``KINDS`` a spot is, and the diameter of its curve if it is one.
+
+    A curve round a horizontal axis has every normal at right angles to that axis: the
+    axis is the direction the normals have least of. Projected along it, each triangle
+    centre ``p`` lies at ``r`` from the axis along its normal: ``centre = p + r n``, solved
+    for ``centre`` and ``r`` by least squares. ``r > 0``: the normals point to the axis,
+    the surface is hollow (a hole). ``r < 0``: it bulges (a rounded underside)."""
+    if float(tilt.max() - tilt.min()) > CURVED_SPREAD_DEG:
+        m = (n * w[:, None]).T @ n
+        axis = np.linalg.eigh(m)[1][:, 0]
+        if abs(axis[2]) < AXIS_TOLERANCE and np.abs(n @ axis).max() < AXIS_TOLERANCE:
+            u = np.cross(axis, [0.0, 0.0, 1.0])
+            u /= np.linalg.norm(u)
+            v = np.cross(u, axis)
+            pu, pv, nu, nv = c @ u, c @ v, n @ u, n @ v
+            k = len(n)
+            a = np.zeros((2 * k, 3))
+            a[:k, 0], a[k:, 1] = 1.0, 1.0
+            a[:k, 2], a[k:, 2] = -nu, -nv
+            sol = np.linalg.lstsq(a, np.concatenate([pu, pv]), rcond=None)[0]
+            r = float(sol[2])
+            if r > 0:
+                return "hole", 2.0 * r
+            return ("foot" if z_low < FOOT_MM else "rounded"), -2.0 * r
+    mean_tilt = float((tilt * w).sum() / max(w.sum(), 1e-30))
+    return ("ledge" if mean_tilt >= 90.0 - CEILING_TILT_DEG else "slope"), None
 
 
 def _dist_to_segments(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:

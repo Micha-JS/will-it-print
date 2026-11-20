@@ -1,72 +1,236 @@
-"""Heatmaps: where the overhangs are, and where the walls are thin. Needs matplotlib."""
+"""The report card: the part in grey, only what needs fixing coloured and circled, and a
+numbered table beside it saying what was measured and what to do. Needs matplotlib.
+
+Red is what must be fixed (an error), amber what should be (a warning). Anything the
+checks only mention (an info line) stays grey: it prints as it is.
+"""
 from __future__ import annotations
+
+import textwrap
+from dataclasses import dataclass
 
 import numpy as np
 
-from .lint import Report
+from .lint import ERROR, SHOWN_SPOTS, WARNING, Report, spot_hint
 from .mesh import Mesh
 
+SHOWN_ROWS = 6          # table rows on the card; the rest are counted below it
 
-def heatmaps(mesh: Mesh, report: Report, path: str, *, elev: float = -25.0,
-             azim: float = -60.0) -> None:
+_GREY = np.array((0.80, 0.80, 0.78))
+_RED = np.array((0.86, 0.16, 0.13))
+_AMBER = np.array((0.96, 0.62, 0.10))
+_GREEN = np.array((0.20, 0.55, 0.30))
+_SEV = {ERROR: _RED, WARNING: _AMBER}
+
+KIND_TITLE = {"ledge": "Ledge in the air", "slope": "Overhang too steep",
+              "hole": "Round hole lying flat", "rounded": "Rounded underside",
+              "foot": "Rounded bottom edge"}
+KIND_FIX = {"ledge": "45° chamfer under it, or a pillar at its end → a bridge",
+            "slope": "make it 45° or steeper, or a chamfer under it",
+            "hole": "give it a teardrop top (a 45° point)",
+            "rounded": "a 45° chamfer under it, or support",
+            "foot": "a 45° chamfer instead of the rounding"}
+_OTHER_TITLE = {"manifold": "Mesh not clean", "size": "Size", "bed": "Bed contact",
+                "overhang": "More overhang spots", "bridge": "More long bridges"}
+
+
+@dataclass
+class Problem:
+    """One row of the card, and where on the part it is."""
+    severity: str                       # ERROR or WARNING
+    title: str
+    measured: str = ""
+    limit: str = ""
+    fix: str = ""
+    tris: np.ndarray | None = None      # mask over the mesh triangles to colour
+    samples: np.ndarray | None = None   # mask over the wall samples to colour
+    points: np.ndarray | None = None    # (k, 3) candidates for the ring; none: no ring
+
+
+def problems(mesh: Mesh, r: Report) -> list[Problem]:
+    """What the card shows, errors first: thin walls and floors, overhang spots and long
+    bridges with their place on the part, then the findings that have no place (mesh,
+    size, bed)."""
+    prof, ovh, wal = r.profile, r.overhang, r.wall
+    rows: list[Problem] = []
+    cen = mesh.tris.mean(axis=1)
+
+    if wal is not None and wal.sample_tris is not None:
+        t = np.nan_to_num(wal.thickness, nan=np.inf)
+        scen = wal.sample_tris.mean(axis=1)
+        for code, title, lo, rec in ((0, "Wall too thin", prof.min_wall_mm,
+                                      prof.recommended_wall_mm),
+                                     (1, "Floor / roof too thin", prof.min_skin_mm,
+                                      prof.recommended_skin_mm)):
+            mine = wal.kind == code
+            if (mine & (t < lo)).any():
+                sev, lim, word, bad = ERROR, lo, "min", mine & (t < lo)
+            elif (mine & (t < rec)).any():
+                sev, lim, word, bad = WARNING, rec, "recommended", mine & (t < rec)
+            else:
+                continue
+            tmin = float(t[bad].min())
+            rows.append(Problem(sev, title, f"{tmin:.2f} mm", f"{word} {lim:g} mm",
+                                f"make it {lim:g} mm or thicker", samples=bad,
+                                points=scen[bad & (t <= tmin + 0.05)]))
+
+    big = [(k, i) for k, i in enumerate(ovh.islands) if i.area_mm2 >= prof.min_overhang_mm2]
+    for k, i in big[:SHOWN_SPOTS]:
+        sev, _ = spot_hint(i, prof)
+        if sev not in _SEV:
+            continue
+        title, fix = KIND_TITLE[i.kind], KIND_FIX[i.kind]
+        measured, limit = f"{i.steepest_deg:.0f}°", f"max {prof.max_overhang_deg:g}°"
+        if i.kind == "hole":
+            measured, limit = f"Ø {i.diameter_mm:.1f} mm", "Ø 8 mm prints as is"
+        elif i.kind in ("foot", "rounded"):
+            measured = f"R {i.diameter_mm / 2:.1f} mm"
+        elif i.reach_mm is None:
+            title, fix = "Hangs in the air", "support, or turn the part"
+        else:
+            measured += f", {i.reach_mm:.1f} mm out"
+        mask = ovh.island == k
+        rows.append(Problem(sev, title, measured, limit, fix, tris=mask, points=cen[mask]))
+
+    if ovh.long_bridges:
+        long = np.nan_to_num(ovh.bridge_span_mm, nan=0.0) > prof.bridge_max_mm
+        for b in ovh.long_bridges[:3]:
+            rows.append(Problem(WARNING, "Bridge too long", f"{b.span_mm:.0f} mm",
+                                f"max {prof.bridge_max_mm:g} mm",
+                                "a pillar in the middle, or an arch", tris=long,
+                                points=np.array([b.at_mm])))
+
+    for f in r.findings:
+        placeless = f.check in ("manifold", "size", "bed") or f.message.startswith("...")
+        if f.severity in _SEV and placeless:
+            rows.append(Problem(f.severity, _OTHER_TITLE[f.check], fix=f.message))
+
+    rows.sort(key=lambda p: p.severity != ERROR)
+    return rows
+
+
+def card(mesh: Mesh, r: Report, path: str, *, title: str | None = None,
+         elev: float = -20.0, azim: float = -60.0) -> None:
+    """Write the report card for one part to ``path`` (PNG)."""
+    plt = _pyplot()
+    rows = problems(mesh, r)
+    shown = rows[:SHOWN_ROWS]
+    fig = plt.figure(figsize=(14, 6.2), dpi=120)
+    draw_part(fig, [-0.02, -0.04, 0.46, 0.92], mesh, r, shown, elev=elev, azim=azim)
+
+    n_err = sum(p.severity == ERROR for p in rows)
+    n_warn = len(rows) - n_err
+    if n_err:
+        verdict, vc = "Will not print well", _RED * 0.85
+    elif n_warn:
+        verdict, vc = "Prints, with care", _AMBER * 0.85
+    else:
+        verdict, vc = "Ready to print", _GREEN
+    fig.text(0.03, 0.94, verdict, fontsize=22, fontweight="bold", color=vc)
+    sub = [s for s in (title, f"{r.profile.printer}, {r.profile.material}") if s]
+    if n_err:
+        sub.append(f"{n_err} must fix")
+    if n_warn:
+        sub.append(f"{n_warn} should fix")
+    fig.text(0.03, 0.895, "  ·  ".join(sub), fontsize=10.5, color="0.35")
+
+    x0, y = 0.44, 0.80
+    cx = {"title": 0.03, "measured": 0.19, "limit": 0.30, "fix": 0.385}
+    for dx, head in ((0.0, "#"), (cx["title"], "Problem"), (cx["measured"], "Measured"),
+                     (cx["limit"], "Limit"), (cx["fix"], "What to do")):
+        fig.text(x0 + dx, y, head, fontsize=10, color="0.45", fontweight="bold")
+    y -= 0.02
+    fig.add_artist(plt.Line2D([x0, 0.985], [y, y], color="0.75", lw=1))
+    for n, p in enumerate(shown):
+        y -= 0.075
+        c = _SEV[p.severity] * 0.8
+        fig.text(x0 + 0.006, y, str(n + 1), fontsize=12, fontweight="bold", color="white",
+                 va="center", ha="center",
+                 bbox={"boxstyle": "circle,pad=0.3", "fc": c, "ec": "none"})
+        fig.text(x0 + cx["title"], y, "\n".join(textwrap.wrap(p.title, 20)), fontsize=11.5,
+                 fontweight="bold", va="center")
+        fig.text(x0 + cx["measured"], y, p.measured, fontsize=11, va="center", color=c)
+        fig.text(x0 + cx["limit"], y, "\n".join(textwrap.wrap(p.limit, 13)), fontsize=10.5,
+                 va="center", color="0.4")
+        fig.text(x0 + cx["fix"], y, "\n".join(textwrap.wrap(p.fix, 25)[:3]), fontsize=10.5,
+                 va="center", linespacing=1.3)
+        y -= 0.03
+        fig.add_artist(plt.Line2D([x0, 0.985], [y, y], color="0.9", lw=0.8))
+    if len(rows) > len(shown):
+        fig.text(x0, y - 0.04, f"+ {len(rows) - len(shown)} more: see the text report",
+                 fontsize=10.5, color="0.35")
+    if not rows:
+        fig.text(x0, y - 0.08, "Nothing to fix.", fontsize=13)
+    fig.text(x0, 0.06, "red = must fix  ·  amber = should fix  ·  grey = fine",
+             fontsize=9.5, color="0.45")
+    fig.savefig(path, facecolor="white")
+    plt.close(fig)
+
+
+def draw_part(fig, rect, mesh: Mesh, r: Report, rows: list[Problem], *,
+              elev: float = -20.0, azim: float = -60.0, ring_px: float = 34,
+              badge: float = 12):
+    """Draw the part into ``rect`` of ``fig``: grey, with each row's area in its colour
+    and a ring (numbered when ``badge`` is a font size) round its point nearest the eye."""
+    from matplotlib.patches import Ellipse
+    from mpl_toolkits.mplot3d import proj3d
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    eye = _view_dir(elev, azim)
+    wal = r.wall
+    if wal is not None and wal.sample_tris is not None and wal.sample_parent is not None:
+        tris, parent = wal.sample_tris, wal.sample_parent      # finer: thin bands show
+    else:
+        tris, parent = mesh.tris, np.arange(len(mesh))
+    col = np.tile(_GREY, (len(tris), 1))
+    for p in rows:
+        if p.samples is not None and len(p.samples) == len(tris):
+            col[p.samples] = _SEV[p.severity]
+        if p.tris is not None:
+            col[p.tris[parent]] = _SEV[p.severity]
+    shade = 0.6 + 0.4 * np.abs(_unit_normals(tris) @ eye)
+    ax = fig.add_axes(rect, projection="3d")
+    # no antialiasing: matplotlib has no depth test, and soft edges let the back show
+    ax.add_collection3d(Poly3DCollection(tris, facecolors=col * shade[:, None],
+                                         edgecolor="none", linewidth=0, antialiased=False))
+    lo, hi = mesh.bounds
+    span, mid = float((hi - lo).max()) / 2.0, (hi + lo) / 2.0
+    for setter, c in zip((ax.set_xlim, ax.set_ylim, ax.set_zlim), mid):
+        setter(c - span, c + span)
+    ax.set_box_aspect((1, 1, 1))
+    ax.view_init(elev=elev, azim=azim)
+    ax.set_axis_off()
+
+    # rings go on in figure coordinates, on top: 3-D markers would show through the part
+    fig.canvas.draw()
+    w, h = fig.get_size_inches() * fig.dpi
+    rw, rh = ring_px / w, ring_px / h
+    for n, p in enumerate(rows):
+        if p.points is None or not len(p.points):
+            continue
+        at = p.points[np.argmax(p.points @ eye)]
+        x, y, _ = proj3d.proj_transform(*at, ax.get_proj())
+        fx, fy = fig.transFigure.inverted().transform(ax.transData.transform((x, y)))
+        c = _SEV[p.severity] * 0.8
+        for ec, lw in ((c, 3.2), ("white", 1.0)):
+            fig.add_artist(Ellipse((fx, fy), 2 * rw, 2 * rh, transform=fig.transFigure,
+                                   fill=False, ec=ec, lw=lw))
+        if badge:
+            fig.text(fx + rw * 0.75, fy + rh * 0.75, str(n + 1), fontsize=badge,
+                     fontweight="bold", color="white", ha="center", va="center",
+                     bbox={"boxstyle": "circle,pad=0.25", "fc": c, "ec": "white", "lw": 1.2})
+    return ax
+
+
+def _pyplot():
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        from mpl_toolkits.mplot3d.art3d import Poly3DCollection
     except ImportError as e:            # pragma: no cover
         raise SystemExit("will-it-print: --png needs matplotlib: "
                          "pip install 'will-it-print[plot]'") from e
-
-    prof, ovh, wal = report.profile, report.overhang, report.wall
-    panels = [("overhang", mesh.tris, _overhang_colors(ovh, prof.max_overhang_deg))]
-    if wal is not None and wal.sample_tris is not None:
-        panels.append(("wall", wal.sample_tris, _wall_colors(wal.thickness, wal.kind, prof)))
-    fig = plt.figure(figsize=(6 * len(panels), 6), dpi=130)
-    lo, hi = mesh.bounds
-    span = float((hi - lo).max()) / 2.0
-    mid = (hi + lo) / 2.0
-    for k, (name, tris, colors) in enumerate(panels):
-        ax = fig.add_subplot(1, len(panels), k + 1, projection="3d")
-        shade = 0.55 + 0.45 * np.abs(_unit_normals(tris) @ _view_dir(elev, azim))
-        pc = Poly3DCollection(tris, facecolors=colors * shade[:, None], edgecolor="none")
-        ax.add_collection3d(pc)
-        for setter, c in zip((ax.set_xlim, ax.set_ylim, ax.set_zlim), mid):
-            setter(c - span, c + span)
-        ax.set_box_aspect((1, 1, 1))
-        ax.view_init(elev=elev, azim=azim)
-        ax.set_axis_off()
-        ax.set_title(_title(name, report), fontsize=10)
-        if name == "overhang":
-            _number_spots(ax, mesh, report, _view_dir(elev, azim))
-    fig.subplots_adjust(left=0.0, right=1.0, bottom=0.0, top=0.9, wspace=0.0)
-    fig.savefig(path, facecolor="white", bbox_inches="tight", pad_inches=0.15)
-    plt.close(fig)
-
-
-def _number_spots(ax, mesh: Mesh, r: Report, toward_eye: np.ndarray) -> None:
-    """Put the spot numbers of the findings on each spot, at its part nearest the eye."""
-    from .lint import SHOWN_SPOTS
-    ovh = r.overhang
-    if ovh.island is None:
-        return
-    cen = mesh.tris.mean(axis=1)
-    big = [k for k, i in enumerate(ovh.islands) if i.area_mm2 >= r.profile.min_overhang_mm2]
-    for n, k in enumerate(big[:SHOWN_SPOTS]):
-        mine = np.flatnonzero(ovh.island == k)
-        at = cen[mine[np.argmax(cen[mine] @ toward_eye)]]
-        ax.text(*at, str(n + 1), fontsize=11, fontweight="bold", ha="center",
-                va="center", zorder=10,
-                bbox={"boxstyle": "circle,pad=0.25", "fc": "white", "ec": "black", "lw": 0.8})
-
-
-def _title(name: str, r: Report) -> str:
-    if name == "overhang":
-        return (f"overhang: red > {r.profile.max_overhang_deg:g}° from vertical,\n"
-                f"amber within 10° of it, blue = bridge, purple = bridge too long")
-    p = r.profile
-    return (f"thickness: red under the limit (wall {p.min_wall_mm:g} / floor "
-            f"{p.min_skin_mm:g} mm),\namber under recommended, blue = sharp edges")
+    return plt
 
 
 def _unit_normals(tris: np.ndarray) -> np.ndarray:
@@ -79,37 +243,3 @@ def _view_dir(elev: float, azim: float) -> np.ndarray:
     """Unit vector from the scene toward the eye, as matplotlib's ``view_init`` puts it."""
     e, a = np.radians(elev), np.radians(azim)
     return np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
-
-
-_GREY, _AMBER, _RED, _GREEN, _BLUE, _PURPLE = (np.array(c) for c in
-                                              ((0.78, 0.78, 0.76), (0.95, 0.65, 0.15),
-                                               (0.85, 0.15, 0.12), (0.45, 0.70, 0.45),
-                                               (0.25, 0.45, 0.85), (0.55, 0.25, 0.70)))
-
-
-def _overhang_colors(ovh, limit: float) -> np.ndarray:
-    angle = ovh.angle_deg
-    out = np.tile(_GREY, (len(angle), 1))
-    a = np.nan_to_num(angle, nan=-1.0)
-    out[a > limit - 10.0] = _AMBER
-    out[a > limit] = _RED
-    if ovh.bridged is not None and ovh.bridge_max_mm is not None:
-        on = ovh.bridged >= 0.5
-        span = np.nan_to_num(ovh.bridge_span_mm, nan=0.0)
-        out[on] = _BLUE
-        out[on & (span > ovh.bridge_max_mm)] = _PURPLE
-    return out
-
-
-def _wall_colors(thick: np.ndarray, kind: np.ndarray, prof) -> np.ndarray:
-    """Each sample against ITS kind's limits: walls in line widths, skins in layers.
-    Edges (taper tips) stay blue: reported, never failed."""
-    out = np.tile(_GREY, (len(thick), 1))
-    t = np.nan_to_num(thick, nan=np.inf)
-    lo = np.where(kind == 1, prof.min_skin_mm, prof.min_wall_mm)
-    rec = np.where(kind == 1, prof.recommended_skin_mm, prof.recommended_wall_mm)
-    out[t < 2.0 * rec] = _GREEN
-    out[t < rec] = _AMBER
-    out[t < lo] = _RED
-    out[(kind == 2) & (t < prof.line_width_mm)] = _BLUE
-    return out

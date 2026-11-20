@@ -17,6 +17,7 @@ from will_it_print import (
     shapes,
     write_stl,
 )
+from will_it_print.lint import spot_hint
 from will_it_print.mesh import Mesh
 from will_it_print.wall import closest_points, refine
 
@@ -205,7 +206,8 @@ def test_lint_lists_spots_and_waves_tiny_ones_through():
     r = lint(_t_shape(10.0), prof, wall=False)
     spots = [f for f in r.findings if f.check == "overhang"]
     assert len(spots) == 2 and all(f.severity == "warning" for f in spots)
-    assert spots[0].message.startswith("spot 1:") and "sticks out 10.0 mm" in spots[0].message
+    assert spots[0].message.startswith("spot 1:")
+    assert "ledge sticking out 10.0 mm" in spots[0].message
     tiny = lint(shapes.ledge(reach=1.0, depth=1.0), prof, wall=False)   # 1 mm² underside
     assert [(f.severity, f.check) for f in tiny.findings
             if f.check == "overhang"] == [("info", "overhang")]
@@ -341,3 +343,80 @@ def test_shallow_wedge_is_an_edge_however_far_it_runs():
                    resolution=0.25)
     assert r.min_mm["wall"] is None and r.min_mm["skin"] is None
     assert r.min_mm["edge"] is not None and r.min_mm["edge"] < 0.3
+
+
+# --- spot kinds and hints ----------------------------------------------------------------
+
+def _only_spot(mesh):
+    spots = check_overhang(mesh, 45.0, bridge_max_mm=58.0, resolution=0.5).islands
+    assert len(spots) == 1, spots
+    return spots[0]
+
+
+def test_holed_block_is_watertight():
+    assert check_manifold(shapes.holed_block(30, 12, 15, 48)).watertight
+    with pytest.raises(ValueError):
+        shapes.holed_block(segments=30)
+
+
+@pytest.mark.parametrize("d, severity", [(6.0, "info"), (12.0, "warning")])
+def test_round_hole_lying_flat_is_told_by_its_size(d, severity):
+    spot = _only_spot(shapes.holed_block(30, d, 15, 48))
+    assert spot.kind == "hole"
+    assert spot.diameter_mm == pytest.approx(d, abs=0.1)
+    sev, hint = spot_hint(spot, profiles.load("p1s-petg"))
+    assert sev == severity and "teardrop" in hint
+
+
+def test_rounded_bottom_edge_is_a_foot():
+    spot = _only_spot(shapes.rounded_foot(20, 6, 15, 16))
+    assert spot.kind == "foot"
+    assert spot.diameter_mm / 2 == pytest.approx(6.0, abs=0.1)
+    sev, hint = spot_hint(spot, profiles.load("p1s-petg"))
+    assert sev == "warning" and "chamfer" in hint
+
+
+def test_ledge_shorter_than_two_lines_prints_as_is():
+    prof = profiles.load("p1s-petg")
+    short = _only_spot(shapes.ledge(reach=0.6, depth=10, height=10))
+    assert short.kind == "ledge" and spot_hint(short, prof)[0] == "info"
+    wide = _only_spot(shapes.ledge(reach=15, depth=10, height=10))
+    assert wide.kind == "ledge" and spot_hint(wide, prof)[0] == "warning"
+
+
+def test_wall_samples_know_their_triangle():
+    m = shapes.pot(wall=0.9, lip=4.0)
+    w = check_wall(m, max_mm=3.0, resolution=2.0)
+    assert len(w.sample_parent) == len(w.sample_tris)
+    got = np.bincount(w.sample_parent, Mesh(w.sample_tris).areas, minlength=len(m))
+    assert got == pytest.approx(m.areas, abs=1e-6)
+
+
+# --- the report card ---------------------------------------------------------------------
+
+def test_card_lists_only_what_to_fix(tmp_path):
+    pytest.importorskip("matplotlib")
+    from will_it_print.plot import card, problems
+    prof = profiles.load("p1s-petg")
+    thin = shapes.pot(wall=0.9, lip=4.0)
+    r = lint(thin, prof, resolution=1.5)
+    rows = problems(thin, r)
+    assert [(p.severity, p.title) for p in rows] == [("error", "Wall too thin"),
+                                                     ("warning", "Overhang too steep")]
+    assert all(p.points is not None and len(p.points) for p in rows)
+    card(thin, r, str(tmp_path / "card.png"), title="thin.stl")
+    assert (tmp_path / "card.png").stat().st_size > 10_000
+    sound = shapes.tube(r_out=10, wall=2.0)
+    assert problems(sound, lint(sound, prof)) == []
+
+
+def test_card_has_a_row_for_a_long_bridge_and_a_broken_mesh():
+    from will_it_print.plot import problems
+    prof = profiles.load("p1s-petg")
+    long = shapes.bridge_block(span=70, depth=15, height=12)
+    rows = problems(long, lint(long, prof, resolution=1.0))
+    assert ("warning", "Bridge too long", "70 mm") in {(p.severity, p.title, p.measured)
+                                                       for p in rows}
+    holed = Mesh(shapes.box().tris[1:])
+    rows = problems(holed, lint(holed, prof, wall=False))
+    assert any(p.title == "Mesh not clean" and p.points is None for p in rows)

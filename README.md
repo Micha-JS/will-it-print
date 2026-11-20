@@ -11,15 +11,20 @@ demo_pot_thin.stl  (p1s-petg: Bambu Lab P1S, PETG)
   watertight  yes  (open 0, overshared 0, flipped 0, shells 1)
   overhang    <=45° 92.1%  45-55° 0.0%  >55° 7.9%  (bed 5025 mm², 1 spot(s) to fix)
   thinnest    wall 0.92 mm, floor/roof 2.00 mm, edges 0.92 mm
-  ! warning overhang spot 1: 1342 mm² steeper than 45° at (-33.7 × -36.0 × 56.5), steepest 69°, sticks out 4.0 mm: support, a chamfer, or a bridge
+  ! warning overhang spot 1: 1342 mm² steeper than 45° at (-33.7 × -36.0 × 56.5), steepest 69°: leans out at 69°, 4.0 mm: make it 45° or steeper, or a 45° chamfer under it
   ✗ error   wall     thinnest wall 0.92 mm at (39.2 × 7.7 × 3.0), under 1.2 mm; 15856.3 mm² of surface is that thin
   => FAIL
 ```
 
-![Overhang and thickness heatmaps of a demo pot](docs/demo.png)
+With `--png` it draws a report card: the part in grey, and only what needs fixing in colour,
+circled and numbered — **red** must be fixed, **amber** should be. The table beside it says
+what was measured, the limit, and what to do.
 
-*Left: the lip's underside hangs out further than 45° — spot 1 in the findings. Right: the wall gets thinner towards
-the bottom — red is under the printer's minimum, amber under the recommended thickness.*
+![Report card of a demo pot: the thin wall circled in red, the lip in amber](docs/demo.png)
+
+### What it finds, and what to do
+
+![Six small parts, each with one problem circled: ledge, steep overhang, round hole lying flat, rounded bottom edge, long bridge, thin wall](docs/gallery.png)
 
 ## Install
 
@@ -28,7 +33,7 @@ pip install "will-it-print[plot] @ git+https://github.com/Micha-JS/will-it-print
 ```
 
 Python 3.11 or newer. The checks need only `numpy` and `scipy`; `[plot]` adds `matplotlib`
-for the heatmaps.
+for the report card.
 
 ## Use it
 
@@ -36,7 +41,7 @@ for the heatmaps.
 will-it-print part.stl                             # check against a cautious default
 will-it-print part.stl --profile p1s-petg          # a built-in profile ...
 will-it-print part.stl --profile my-printer.toml   # ... or your own
-will-it-print part.stl --png part.png              # draw the heatmaps
+will-it-print part.stl --png part.png              # draw the report card
 will-it-print *.stl --json                         # for scripts and CI
 ```
 
@@ -62,7 +67,7 @@ if not report.ok:
 | **Wall** | Is there enough to extrude? | Wherever two surfaces face each other across material with nearly parallel faces, their distance — exact on the mesh, not vertex to vertex. Judged in **line widths**. |
 | **Floor / roof** | Enough layers? | The same, for surfaces lying flat. Judged in **layer heights**. |
 | **Edges** | Just a sharp tip? | Knife edges and chamfer tips always run out to zero. They are listed, never failed: the slicer prints them down to one line. |
-| **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed and without bridges. What is too steep is listed **spot by spot**: area, where, steepest angle, and how far it sticks out from where it is held. |
+| **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed and without bridges. What is too steep is listed **spot by spot**: area, where, steepest angle, and how far it sticks out from where it is held. Each spot is told by its shape — a ledge, a slope, a round hole lying flat, a rounded edge — and gets the fix that suits it; a hole up to Ø 8 mm or a ledge of two lines prints as is and is only mentioned. |
 | **Bridges** | Can it span the gap? | A flat ceiling counts as a bridge where a straight line through it lands on a wall at **both** ends. Its span is judged against the profile; a ledge held on one side stays an overhang. |
 | **Size and bed** | Does it fit, will it stick? | Bounding box against the build volume; area touching the bed. |
 
@@ -98,8 +103,6 @@ Decorative parts and lids are fine with the defaults.
 
 ## What it does not do (yet)
 
-- **Round holes lying flat.** Their top is a curve, not a flat ceiling, so it counts as
-  overhang, even where a small hole would print fine. A teardrop shape avoids the question.
 - **Slicing.** It does not replace your slicer — it tells you what to fix before you open it.
 - **Other formats.** STL only for now (binary and ASCII); 3MF is next.
 
@@ -108,7 +111,7 @@ Decorative parts and lids are fine with the defaults.
 ```bash
 uv sync
 uv run pytest
-uv run python examples/make_demo.py    # rebuild docs/demo.png
+uv run python examples/make_demo.py    # rebuild docs/demo.png and docs/gallery.png
 ```
 
 The test parts are built from numbers alone (`will_it_print.shapes`), so every expected value

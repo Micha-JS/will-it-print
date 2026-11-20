@@ -135,9 +135,11 @@ def patches(member: np.ndarray, nb: np.ndarray) -> np.ndarray:
 
 
 def rim(patch: np.ndarray, member: np.ndarray, nb: np.ndarray, faces: np.ndarray,
-        verts: np.ndarray, hangs: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        verts: np.ndarray, hangs: np.ndarray, bed_z: float | None = None
+        ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The rim edges of a patch, ``(start (m, 3), end (m, 3), held (m,))``. An edge is HELD
-    when the triangle across it runs down from it and does not hang itself."""
+    when the triangle across it runs down from it and does not hang itself, or (given
+    ``bed_z``) when the edge lies on the bed."""
     z = verts[:, 2]
     seg_a, seg_b, held = [], [], []
     for k in range(3):
@@ -152,9 +154,11 @@ def rim(patch: np.ndarray, member: np.ndarray, nb: np.ndarray, faces: np.ndarray
         runs_down = np.zeros(len(tt), dtype=bool)
         runs_down[ok] = z[faces[uu[ok]]].min(axis=1) < edge_low[ok] - 1e-4
         ok[ok] = ~hangs[uu[ok]]
+        on_bed = (np.zeros(len(tt), dtype=bool) if bed_z is None
+                  else np.maximum(z[v0], z[v1]) <= bed_z + 1e-4)
         seg_a.append(verts[v0])
         seg_b.append(verts[v1])
-        held.append(ok & runs_down)
+        held.append((ok & runs_down) | on_bed)
     if not seg_a:
         return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0, dtype=bool)
     return np.concatenate(seg_a), np.concatenate(seg_b), np.concatenate(held)

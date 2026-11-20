@@ -3,7 +3,7 @@
     will-it-print part.stl                       # check against the default profile
     will-it-print part.stl --profile p1s-petg    # a built-in profile, or a .toml of your own
     will-it-print part.stl --json                # machine-readable
-    will-it-print part.stl --png part.png        # heatmaps (needs will-it-print[plot])
+    will-it-print part.stl --png part.png        # report card (needs will-it-print[plot])
 
 Exit code: 0 no errors, 1 at least one error, 2 the file or a flag could not be read.
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from . import __version__, profiles
 from .lint import ERROR, WARNING, Report, lint
@@ -63,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-wall", action="store_true", help="skip the wall check (fastest)")
     ap.add_argument("--json", action="store_true", help="print JSON instead of text")
     ap.add_argument("--png", metavar="FILE",
-                    help="write heatmaps (one file: give a single input)")
+                    help="draw a report card: the problems circled on the part (single input)")
     ap.add_argument("--version", action="version", version=f"will-it-print {__version__}")
     a = ap.parse_args(argv)
     if a.png and len(a.files) != 1:
@@ -87,10 +88,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _print(path, r)
         if a.png:
-            from .plot import heatmaps
-            heatmaps(mesh, r, a.png)
+            from .plot import card
+            card(mesh, r, a.png, title=Path(path).name)
             if not a.json:
-                print(f"  heatmaps -> {a.png}")
+                print(f"  card -> {a.png}")
     if a.json:
         print(json.dumps(out if len(out) > 1 else out[0], indent=1))
     return worst
