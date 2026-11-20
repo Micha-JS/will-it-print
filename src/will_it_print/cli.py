@@ -18,7 +18,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from . import __version__, profiles
-from .lint import ERROR, WARNING, Report, lint
+from .lint import ERROR, WARNING, Report, lint, to_fix_spots
 from .mesh import read_parts
 
 _MARK = {ERROR: "✗", WARNING: "!", "info": "·"}
@@ -37,7 +37,7 @@ def _print(path: str, r: Report) -> None:
         + [f">{bands[-1]:g}°"]
     share = "  ".join(f"{lab} {100 * a / o.down_area_mm2:.1f}%" if o.down_area_mm2 else f"{lab} -"
                       for lab, a in zip(labels, o.band_area_mm2))
-    spots = sum(i.area_mm2 >= r.profile.min_overhang_mm2 for i in o.islands)
+    spots = len(to_fix_spots(o, r.profile)[0])
     print(f"  overhang    {share}  (bed {o.bed_area_mm2:.0f} mm², {spots} spot(s) to fix)")
     if o.bridges:
         print(f"  bridges     {len(o.bridges)}, longest {o.bridges[0].span_mm:.1f} mm "

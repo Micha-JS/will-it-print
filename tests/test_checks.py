@@ -619,3 +619,16 @@ def test_a_thin_speck_is_only_mentioned(mn, under_min, under_rec, expected):
     wal = SimpleNamespace(min_mm={"wall": mn},
                           thin_area_mm2={"wall": {"min": under_min, "recommended": under_rec}})
     assert thin_severity(wal, "wall", 1.2, 1.32) == expected
+
+
+def test_a_gentle_overhang_is_counted_not_listed():
+    lean = 12 * math.tan(math.radians(50))           # a wall leaning out at 50°
+    m = shapes.extrude([(0, 0), (10, 0), (10 + lean, 12), (0, 12)], 15)
+    r = lint(m, profiles.load("p1s-petg"), wall=False)
+    over = [f for f in r.findings if f.check == "overhang"]
+    assert all(f.severity == "info" for f in over)
+    assert any("no steeper than 55°" in f.message for f in over)
+    steep = shapes.extrude([(0, 0), (10, 0), (28, 12), (0, 12)], 15)       # 56°
+    assert any(f.severity == "warning" for f in lint(steep, profiles.load("p1s-petg"),
+                                                    wall=False).findings
+               if f.check == "overhang")

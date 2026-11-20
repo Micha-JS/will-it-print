@@ -120,17 +120,35 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True, turn: bool = True,
 
     # --- overhangs, spot by spot (bridges are already out)
     lim_deg, small = profile.max_overhang_deg, profile.min_overhang_mm2
-    big = [(k, i) for k, i in enumerate(ovh.islands) if i.area_mm2 >= small]
     tiny = [i for i in ovh.islands if i.area_mm2 < small]
-    for k, i in big[:SHOWN_SPOTS]:
+    fix, fine = to_fix_spots(ovh, profile)
+    for k, i in fix[:SHOWN_SPOTS]:
         sev, hint = spot_hint(i, profile)
         add(Finding(sev, "overhang", f"spot {k + 1}: {i.area_mm2:.0f} mm² steeper than "
                     f"{lim_deg:g}° at ({_fmt3(i.at_mm)}), steepest {i.steepest_deg:.0f}°: "
                     f"{hint}"))
-    if len(big) > SHOWN_SPOTS:
-        rest = big[SHOWN_SPOTS:]
-        add(Finding(WARNING, "overhang", f"... and {len(rest)} more spot(s), "
+    if len(fix) > SHOWN_SPOTS:
+        rest = fix[SHOWN_SPOTS:]
+        add(Finding(WARNING, "overhang", f"... and {len(rest)} more spot(s) to fix, "
                     f"{sum(i.area_mm2 for _, i in rest):.0f} mm²"))
+    # the spots that print as they are: one line per reason, however many there are
+    groups: dict[str, list[Island]] = {}
+    for _, i in fine:
+        groups.setdefault(_fine_reason(i, profile), []).append(i)
+    for reason, spots in groups.items():
+        n, area = len(spots), sum(i.area_mm2 for i in spots)
+        if reason == "gentle":
+            text = (f"{n} spot(s) no steeper than {lim_deg + GENTLE_DEG:g}° ({area:.0f} mm²):"
+                    " they print, a little rougher underneath")
+        elif reason == "short":
+            text = (f"{n} spot(s) sticking out no more than "
+                    f"{SHORT_LINES * profile.line_width_mm:.1f} mm ({area:.0f} mm²): they "
+                    "print as they are")
+        else:
+            text = (f"{n} round hole(s) lying flat, up to Ø{SMALL_HOLE_MM:g} mm ({area:.0f} "
+                    "mm² at their tops): they print as they are; a teardrop top makes them "
+                    "clean")
+        add(Finding(INFO, "overhang", text))
     if tiny:
         add(Finding(INFO, "overhang", f"{len(tiny)} spot(s) under {small:g} mm² "
                     f"({sum(i.area_mm2 for i in tiny):.1f} mm² in all): too small to matter"))
@@ -188,11 +206,36 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True, turn: bool = True,
 
 SHORT_LINES = 2.0     # a spot sticking out no more than this many lines prints as is
 SMALL_HOLE_MM = 8.0   # a round hole lying flat up to this diameter prints as is
+# A spot at most this much steeper than the profile's limit prints, only rougher: the old
+# Fren Studio audit's "45-55° marginal" band. A pot's belly leaning out at 46-48° broke into
+# 1780 such spots on one real pot and buried its ten real problems.
+GENTLE_DEG = 10.0
+
+
+def to_fix_spots(ovh: OverhangResult, profile: Profile
+                 ) -> tuple[list[tuple[int, Island]], list[tuple[int, Island]]]:
+    """The overhang spots over the profile's minimum area, as ``(index, island)``, largest
+    first: those that need fixing, and those that print as they are."""
+    fix, fine = [], []
+    for k, i in enumerate(ovh.islands):
+        if i.area_mm2 >= profile.min_overhang_mm2:
+            (fine if spot_hint(i, profile)[0] == INFO else fix).append((k, i))
+    return fix, fine
+
+
+def _fine_reason(i: Island, profile: Profile) -> str:
+    """Why a spot that ``spot_hint`` only mentions prints as it is (same order of tests)."""
+    if i.steepest_deg <= profile.max_overhang_deg + GENTLE_DEG:
+        return "gentle"
+    return "hole" if i.kind == "hole" else "short"
 
 
 def spot_hint(i: Island, profile: Profile) -> tuple[str, str]:
     """``(severity, what to do)`` for one overhang spot, by its kind."""
     reach = i.reach_mm
+    if i.steepest_deg <= profile.max_overhang_deg + GENTLE_DEG:
+        return INFO, (f"at most {profile.max_overhang_deg + GENTLE_DEG:g}°: prints, a little "
+                      "rougher underneath")
     if (i.kind in ("ledge", "slope") and reach is not None
             and reach <= SHORT_LINES * profile.line_width_mm):
         return INFO, f"sticks out only {reach:.1f} mm: prints as is"
@@ -224,8 +267,7 @@ TURN_BED_MM2 = 25.0  # ... and still stands on at least this much
 def to_fix_mm2(ovh: OverhangResult, profile: Profile) -> float:
     """Overhang area that needs fixing: spots over the profile's minimum that are more than
     a hint, plus bridges that are too long."""
-    spots = sum(i.area_mm2 for i in ovh.islands if i.area_mm2 >= profile.min_overhang_mm2
-                and spot_hint(i, profile)[0] != INFO)
+    spots = sum(i.area_mm2 for _, i in to_fix_spots(ovh, profile)[0])
     return float(spots + sum(b.area_mm2 for b in ovh.long_bridges))
 
 

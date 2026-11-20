@@ -11,7 +11,16 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .lint import ERROR, SHOWN_SPOTS, WARNING, Report, pose_text, spot_hint, thin_severity
+from .lint import (
+    ERROR,
+    SHOWN_SPOTS,
+    WARNING,
+    Report,
+    pose_text,
+    spot_hint,
+    thin_severity,
+    to_fix_spots,
+)
 from .mesh import Mesh
 
 SHOWN_ROWS = 6          # table rows on the card; the rest are counted below it
@@ -73,11 +82,8 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
                                 f"make it {lim:g} mm or thicker", samples=bad,
                                 points=scen[bad & (t <= tmin + 0.05)]))
 
-    big = [(k, i) for k, i in enumerate(ovh.islands) if i.area_mm2 >= prof.min_overhang_mm2]
-    for k, i in big[:SHOWN_SPOTS]:
+    for k, i in to_fix_spots(ovh, prof)[0][:SHOWN_SPOTS]:
         sev, _ = spot_hint(i, prof)
-        if sev not in _SEV:
-            continue
         title, fix = KIND_TITLE[i.kind], KIND_FIX[i.kind]
         measured, limit = f"{i.steepest_deg:.0f}°", f"max {prof.max_overhang_deg:g}°"
         if i.kind == "hole":
