@@ -1,0 +1,220 @@
+"""Each check against a shape whose right answer is known by construction."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from will_it_print import (
+    check_manifold,
+    check_overhang,
+    check_wall,
+    lint,
+    profiles,
+    read_stl,
+    shapes,
+    write_stl,
+)
+from will_it_print.mesh import Mesh
+from will_it_print.wall import closest_points, refine
+
+# --- manifold ------------------------------------------------------------------------
+
+def test_box_is_watertight():
+    r = check_manifold(shapes.box((10, 20, 30)))
+    assert r.watertight and r.shells == 1 and r.degenerate == 0
+    assert r.volume_mm3 == pytest.approx(6000.0)
+
+
+def test_hole_is_found():
+    t = shapes.box().tris
+    r = check_manifold(Mesh(t[1:]))
+    assert not r.watertight and r.open_edges == 3
+
+
+def test_flipped_triangle_is_found():
+    t = shapes.box().tris.copy()
+    t[0] = t[0, ::-1]
+    r = check_manifold(Mesh(t))
+    assert r.flipped_edges == 3 and r.open_edges == 0
+
+
+def test_inside_out_has_negative_volume():
+    r = check_manifold(Mesh(shapes.box().tris[:, ::-1]))
+    assert r.watertight and r.volume_mm3 < 0
+
+
+def test_two_touching_boxes_share_edges_three_ways():
+    a = shapes.box((10, 10, 10)).tris
+    b = shapes.box((10, 10, 10), (10, 0, 0)).tris
+    r = check_manifold(Mesh(np.concatenate([a, b])))
+    assert not r.watertight
+
+
+def test_revolved_shapes_are_watertight():
+    for m in (shapes.tube(), shapes.pot()):
+        r = check_manifold(m)
+        assert r.watertight and r.shells == 1 and r.volume_mm3 > 0, r
+
+
+def test_hollow_box_has_two_shells():
+    r = check_manifold(shapes.hollow_box((20, 20, 20), 1.0))
+    assert r.watertight and r.shells == 2
+    assert r.volume_mm3 == pytest.approx(20 ** 3 - 18 ** 3)
+
+
+# --- overhang ------------------------------------------------------------------------
+
+def _leaning_prism(deg: float, h: float = 10.0):
+    """A prism whose right face leans out at ``deg`` from vertical: its underside IS that
+    face, so it is the only down-facing area off the bed."""
+    off = h * math.tan(math.radians(deg))
+    return shapes.extrude([(0, 0), (10, 0), (10 + off, h), (0, h)], 10.0)
+
+
+@pytest.mark.parametrize("deg", [20.0, 44.0, 50.0, 70.0])
+def test_overhang_angle_is_from_vertical(deg):
+    r = check_overhang(_leaning_prism(deg), 45.0)
+    assert r.steepest_deg == pytest.approx(deg, abs=1e-6)
+    face = 10.0 * 10.0 / math.cos(math.radians(deg))
+    assert r.down_area_mm2 == pytest.approx(face)
+    assert r.steep_area_mm2 == pytest.approx(face if deg > 45 else 0.0)
+    assert r.bed_area_mm2 == pytest.approx(100.0)
+
+
+def test_box_has_no_overhang_and_full_bed():
+    r = check_overhang(shapes.box((10, 20, 5)), 45.0)
+    assert r.down_area_mm2 == 0.0 and r.bed_area_mm2 == pytest.approx(200.0)
+
+
+def test_floating_ceiling_is_ninety_degrees():
+    # a box lifted off the bed by another narrower box: the lip's underside is 90°
+    base = shapes.box((4, 4, 5), (3, 3, 0)).tris
+    top = shapes.box((10, 10, 2), (0, 0, 5)).tris
+    r = check_overhang(Mesh(np.concatenate([base, top])), 45.0)
+    assert r.steepest_deg == pytest.approx(90.0)
+
+
+# --- wall ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("wall", [0.6, 1.0, 1.5])
+def test_hollow_box_wall(wall):
+    r = check_wall(shapes.hollow_box((20, 20, 20), wall),
+                   {"wall": {"min": 1.2}, "skin": {"min": 1.2}}, max_mm=3.0)
+    # four sides are walls, top and bottom are skins (floor and roof)
+    assert r.min_mm["wall"] == pytest.approx(wall, abs=1e-6)
+    assert r.min_mm["skin"] == pytest.approx(wall, abs=1e-6)
+    if wall < 1.2:
+        side = 4 * (20 * 20 + 18 * 18)          # outer + inner face area of the four sides
+        assert r.thin_area_mm2["wall"]["min"] > 0.8 * side
+
+
+def test_tube_wall_and_the_bore_is_not_a_wall():
+    r = check_wall(shapes.tube(r_out=10.0, wall=1.5, height=20.0, segments=128), max_mm=3.0)
+    # chord sag of a 128-gon: the faceted wall is a hair thinner than the round one
+    assert r.min_wall_mm == pytest.approx(1.5, abs=0.01)
+    # a Ø1.6 bore in a 2.2 mm wall: across the bore would read 1.6, the wall reads 2.2
+    r = check_wall(shapes.tube(r_out=3.0, wall=2.2, height=10.0, segments=64),
+                   max_mm=3.0, resolution=0.5)
+    assert r.min_wall_mm == pytest.approx(2.2, abs=0.02)
+
+
+def test_solid_block_has_no_thin_wall():
+    r = check_wall(shapes.box((10, 10, 10)), max_mm=3.0)
+    assert all(v is None for v in r.min_mm.values())
+
+
+def test_solid_block_wider_than_search_is_reported_thick():
+    r = check_wall(shapes.box((40, 40, 2.0)), max_mm=3.0)
+    assert r.min_mm["skin"] == pytest.approx(2.0) and r.min_mm["wall"] is None
+
+
+def test_corner_of_material_is_not_a_wall():
+    # a 45° wedge: its two faces meet at a sharp edge at 45°, more than 30° from opposite
+    r = check_wall(_leaning_prism(45.0), max_mm=3.0)
+    assert all(v is None for v in r.min_mm.values())
+
+
+def test_knife_edge_is_an_edge_not_a_wall():
+    # a 10 mm tall fin tapering from 2 mm to 0.1 mm: its faces converge at ~11°, so they
+    # count as facing; the tip reads thin, but within one line of a sharp edge it is "edge"
+    fin = shapes.extrude([(0, 0), (2.0, 0), (1.05, 10.0), (0.95, 10.0)], 20.0)
+    r = check_wall(fin, {"wall": {"min": 1.2}}, max_mm=3.0, resolution=0.25, edge_pad=0.45)
+    assert r.min_mm["edge"] is not None and r.min_mm["edge"] < 0.2
+    # away from the tip the fin is a real thin wall: thin, but not the 0.1 of the tip
+    assert r.min_mm["wall"] is not None and 0.1 < r.min_mm["wall"] < 1.2
+
+
+def test_pot_wall():
+    r = check_wall(shapes.pot(wall=1.6), max_mm=4.0)
+    assert 1.4 < r.min_wall_mm <= 1.62
+
+
+def test_refine_keeps_area_and_winding():
+    t = shapes.box((30, 2, 1)).tris
+    f = refine(t, 0.7)
+    e = np.linalg.norm(np.roll(f, -1, axis=1) - f, axis=2)
+    assert e.max() <= 0.7 + 1e-9
+    assert Mesh(f).areas.sum() == pytest.approx(Mesh(t).areas.sum())
+    assert check_manifold(Mesh(t)).volume_mm3 == pytest.approx(
+        np.einsum("ij,ij->i", f[:, 0], np.cross(f[:, 1], f[:, 2])).sum() / 6.0)
+
+
+def test_closest_points_regions():
+    a, b, c = np.array([[0, 0, 0.]]), np.array([[1, 0, 0.]]), np.array([[0, 1, 0.]])
+    cases = {(0.2, 0.2, 5): (0.2, 0.2, 0), (-1, -1, 0): (0, 0, 0), (2, -1, 0): (1, 0, 0),
+             (-1, 2, 0): (0, 1, 0), (0.5, -1, 0): (0.5, 0, 0), (-1, 0.5, 0): (0, 0.5, 0),
+             (1, 1, 0): (0.5, 0.5, 0)}
+    for p, q in cases.items():
+        got = closest_points(np.array([p], float), a, b, c)[0]
+        assert got == pytest.approx(q), (p, got)
+
+
+# --- whole run and IO ------------------------------------------------------------------
+
+def test_lint_thin_box_fails_and_tube_passes(tmp_path):
+    prof = profiles.load("p1s-petg")
+    bad = lint(shapes.hollow_box((20, 20, 20), 0.8), prof)
+    # 0.8 mm: an error as a wall (under 1.2), but four layers as floor and roof (fine)
+    assert not bad.ok and "wall" in {f.check for f in bad.findings}
+    assert "skin" not in {f.check for f in bad.findings}
+    good = lint(shapes.tube(r_out=10, wall=2.0), prof)
+    assert good.ok, good.findings
+
+
+def test_stl_roundtrip(tmp_path):
+    m = shapes.pot()
+    p = tmp_path / "pot.stl"
+    write_stl(m, p)
+    back = read_stl(p)
+    assert len(back) == len(m) and check_manifold(back).watertight
+
+
+def test_ascii_stl(tmp_path):
+    p = tmp_path / "a.stl"
+    t = shapes.box().tris
+    lines = ["solid x"]
+    for tri in t:
+        lines += ["facet normal 0 0 0", "outer loop"] + [f"vertex {x} {y} {z}" for x, y, z in tri]
+        lines += ["endloop", "endfacet"]
+    p.write_text("\n".join(lines + ["endsolid x"]))
+    assert check_manifold(read_stl(p)).watertight
+
+
+def test_profiles_load():
+    assert "p1s-petg" in profiles.available()
+    p = profiles.load("p1s-petg")
+    assert p.min_wall_mm == 1.2 and p.build_volume_mm == (256.0, 256.0, 256.0)
+    with pytest.raises(ValueError):
+        profiles.load("no-such-printer")
+
+
+def test_shallow_wedge_is_an_edge_however_far_it_runs():
+    # a 23° wedge, like a chamfer meeting the bed or a knife-edged lip: thin for ~3 mm from
+    # its tip, but a taper, not a wall (a slicer prints it down to one line)
+    wedge = shapes.extrude([(0, 0), (10.0, 0), (0, 10.0 * math.tan(math.radians(23.0)))], 20.0)
+    r = check_wall(wedge, {"wall": {"min": 1.2}, "skin": {"min": 0.6}}, max_mm=3.0,
+                   resolution=0.25)
+    assert r.min_mm["wall"] is None and r.min_mm["skin"] is None
+    assert r.min_mm["edge"] is not None and r.min_mm["edge"] < 0.3

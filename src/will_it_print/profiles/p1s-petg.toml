@@ -1,0 +1,18 @@
+# Bambu Lab P1S, 0.4 mm nozzle, PETG.
+# Numbers from the author's own printer standard, not from a datasheet:
+#   wall line width pinned at 0.44 mm, so 3 perimeters = 1.32 mm;
+#   1.2 mm is the hard floor (3 lines at the stock 0.42 mm, with nothing to spare);
+#   45° from vertical prints unsupported; bridges up to ~58 mm over non-functional voids.
+name = "p1s-petg"
+printer = "Bambu Lab P1S"
+material = "PETG"
+nozzle_mm = 0.4
+line_width_mm = 0.44
+min_wall_mm = 1.2           # below this: error
+recommended_wall_mm = 1.32  # below this: warning (3 perimeters at 0.44)
+layer_height_mm = 0.2
+min_skin_mm = 0.6            # floors, roofs, ledges: below this error (3 layers)
+recommended_skin_mm = 0.8    # below this warning (4 layers)
+max_overhang_deg = 45.0     # from vertical
+bridge_max_mm = 58.0        # not checked in v0.1
+build_volume_mm = [256.0, 256.0, 256.0]

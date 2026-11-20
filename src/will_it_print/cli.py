@@ -1,0 +1,94 @@
+"""will-it-print command line.
+
+    will-it-print part.stl                       # check against the default profile
+    will-it-print part.stl --profile p1s-petg    # a built-in profile, or a .toml of your own
+    will-it-print part.stl --json                # machine-readable
+    will-it-print part.stl --png part.png        # heatmaps (needs will-it-print[plot])
+
+Exit code: 0 no errors, 1 at least one error, 2 the file or a flag could not be read.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from . import __version__, profiles
+from .lint import ERROR, WARNING, Report, lint
+from .mesh import read_stl
+
+_MARK = {ERROR: "✗", WARNING: "!", "info": "·"}
+
+
+def _print(path: str, r: Report) -> None:
+    m, o, w = r.manifold, r.overhang, r.wall
+    print(f"{path}  ({r.profile.name}: {r.profile.printer}, {r.profile.material})")
+    print(f"  size        {' × '.join(f'{x:.1f}' for x in r.size_mm)} mm, "
+          f"{m.triangles} triangles, volume {m.volume_mm3 / 1000:.1f} cm³")
+    print(f"  watertight  {'yes' if m.watertight else 'NO'}"
+          f"  (open {m.open_edges}, overshared {m.overshared_edges}, flipped {m.flipped_edges},"
+          f" shells {m.shells})")
+    bands = o.bands_deg
+    labels = [f"<={bands[0]:g}°"] + [f"{a:g}-{b:g}°" for a, b in zip(bands, bands[1:])] \
+        + [f">{bands[-1]:g}°"]
+    share = "  ".join(f"{lab} {100 * a / o.down_area_mm2:.1f}%" if o.down_area_mm2 else f"{lab} -"
+                      for lab, a in zip(labels, o.band_area_mm2))
+    print(f"  overhang    {share}  (bed {o.bed_area_mm2:.0f} mm²)")
+    if w is not None:
+        def _mm(v):
+            return f"> {w.max_mm:.1f} mm" if v is None else f"{v:.2f} mm"
+        print(f"  thinnest    wall {_mm(w.min_mm['wall'])}, floor/roof {_mm(w.min_mm['skin'])}"
+              f", edges {_mm(w.min_mm['edge'])}")
+    for f in r.findings:
+        print(f"  {_MARK.get(f.severity, '?')} {f.severity:7s} {f.check:8s} {f.message}")
+    print(f"  => {'OK' if r.ok else 'FAIL'}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="will-it-print", description=__doc__.splitlines()[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog="\n".join(__doc__.splitlines()[1:]))
+    ap.add_argument("files", nargs="+", help="STL file(s)")
+    ap.add_argument("--profile", default="generic-fdm-0.4",
+                    help="built-in profile (" + ", ".join(profiles.available())
+                    + ") or a .toml file; default generic-fdm-0.4")
+    ap.add_argument("--resolution", type=float, default=1.0,
+                    help="wall check: longest sample edge in mm (smaller = finer, slower)")
+    ap.add_argument("--no-wall", action="store_true", help="skip the wall check (fastest)")
+    ap.add_argument("--json", action="store_true", help="print JSON instead of text")
+    ap.add_argument("--png", metavar="FILE",
+                    help="write heatmaps (one file: give a single input)")
+    ap.add_argument("--version", action="version", version=f"will-it-print {__version__}")
+    a = ap.parse_args(argv)
+    if a.png and len(a.files) != 1:
+        ap.error("--png takes a single input file")
+    try:
+        prof = profiles.load(a.profile)
+    except (ValueError, OSError, KeyError, TypeError) as e:
+        print(f"will-it-print: {e}", file=sys.stderr)
+        return 2
+    worst, out = 0, []
+    for path in a.files:
+        try:
+            mesh = read_stl(path)
+        except (ValueError, OSError) as e:
+            print(f"will-it-print: {e}", file=sys.stderr)
+            return 2
+        r = lint(mesh, prof, wall=not a.no_wall, resolution=a.resolution)
+        worst = max(worst, 0 if r.ok else 1)
+        if a.json:
+            out.append({"file": path, **r.to_dict()})
+        else:
+            _print(path, r)
+        if a.png:
+            from .plot import heatmaps
+            heatmaps(mesh, r, a.png)
+            if not a.json:
+                print(f"  heatmaps -> {a.png}")
+    if a.json:
+        print(json.dumps(out if len(out) > 1 else out[0], indent=1))
+    return worst
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,254 @@
+"""Thinnest wall: is there anything left for the nozzle to extrude?
+
+A perfectly closed mesh can still fail to print: where the outer skin passes within a
+fraction of a millimetre of an inner surface, the wall is thinner than one extrusion line
+and the slicer drops it — the print gets a hole the mesh never had.
+
+METHOD. The surface is cut into small triangles (no edge longer than ``resolution``). From
+the centre ``p`` of each, with outward normal ``n_p``, find the nearest point ``q`` on
+another triangle (normal ``n_q``) such that the two surfaces FACE EACH OTHER ACROSS
+MATERIAL:
+
+* ``n_p · n_q <= -cos 30°`` — the faces are within 30° of opposite. At a corner of
+  material (a wall meeting a flank at 54°, say) the two faces converge to an edge, and a
+  point near its tip sits arbitrarily close to the other face however thick the part is.
+  Without this every sharp corner reads as a zero wall. A real taper still counts: its
+  faces converge at well under 30°.
+* the line ``p -> q`` runs INTO the material from ``p`` (against ``n_p``) and OUT of it at
+  ``q`` (along ``n_q``), each within 60°. This is what keeps a hole from reading as a wall:
+  across a bore the two sides face each other too, but the line between them runs through
+  air, with the normals.
+
+The distance is exact on the mesh (point to triangle, not point to vertex), so a coarse
+export is measured as coarse as it is: measure the file you will print.
+
+Only walls up to ``max_mm`` are looked for (a thick part costs nothing); a point with no
+such partner has no thin wall.
+
+THREE KINDS of thin spot are told apart, because a printer makes them differently:
+
+* **wall** — the surfaces stand (normal within 60° of horizontal): built from extrusion
+  LINES side by side, so the limit is a number of line widths.
+* **skin** — a floor, roof or ledge (normal within 30° of vertical): built from LAYERS
+  stacked, so the limit is a number of layer heights.
+* **edge** — within ``edge_pad`` of a sharp edge of the mesh (faces meeting at more than
+  30°), or anywhere the two facing surfaces open up by more than ``TAPER_DEG``: the tip of
+  a taper or chamfer, a knife edge. Every chamfer runs out to zero there,
+  so it is reported but never failed: the slicer simply leaves off what is narrower than a
+  line.
+
+It grew out of a slice-by-slice method that only worked for parts whose horizontal sections
+are star-shaped (vessels); the facing rules are the same, the search is now fully 3-D.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+from .mesh import Mesh, weld
+
+FACE_OPPOSITION = 0.866     # cos 30°
+THROUGH = 0.5               # cos 60°
+# Two facing surfaces that open up by more than this are a TAPER (a chamfer, a knife lip),
+# not a wall: its thin end is unavoidable and prints down to one line. A real thin wall has
+# nearly parallel faces. Measured on a pot (2026-11-20): a mouth lip and a foot chamfer,
+# both ~23°, read 0.3 mm 0.5-1 mm from their tips — past any fixed distance from the edge.
+TAPER_DEG = 15.0
+
+
+KINDS = ("wall", "skin", "edge")
+
+
+@dataclass(frozen=True)
+class WallResult:
+    min_mm: dict[str, float | None]       # thinnest per kind; None: nothing under max_mm
+    at_mm: dict[str, list[float] | None]  # where (midpoint across the thinnest spot)
+    thin_area_mm2: dict[str, dict[str, float]]   # kind -> {limit name: area under it}
+    max_mm: float                         # the search limit
+    resolution_mm: float
+    edge_pad_mm: float
+    samples: int = 0
+    thickness: np.ndarray | None = field(default=None, repr=False, compare=False)
+    kind: np.ndarray | None = field(default=None, repr=False, compare=False)
+    sample_tris: np.ndarray | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def min_wall_mm(self) -> float | None:
+        return self.min_mm["wall"]
+
+    def to_dict(self) -> dict:
+        return {k: v for k, v in self.__dict__.items()
+                if k not in ("thickness", "kind", "sample_tris")}
+
+
+def refine(tris: np.ndarray, max_edge: float) -> np.ndarray:
+    """Split triangles at the midpoint of their longest edge until no edge exceeds
+    ``max_edge``. The surface and the winding are unchanged."""
+    done, cur = [], tris
+    while len(cur):
+        e = np.stack([np.linalg.norm(cur[:, 1] - cur[:, 0], axis=1),
+                      np.linalg.norm(cur[:, 2] - cur[:, 1], axis=1),
+                      np.linalg.norm(cur[:, 0] - cur[:, 2], axis=1)], axis=1)
+        long = e.max(axis=1) > max_edge
+        done.append(cur[~long])
+        cur, k = cur[long], e[long].argmax(axis=1)
+        if not len(cur):
+            break
+        order = np.stack([k, (k + 1) % 3, (k + 2) % 3], axis=1)
+        r = np.take_along_axis(cur, order[:, :, None], axis=1)   # longest edge is r0-r1
+        m = 0.5 * (r[:, 0] + r[:, 1])
+        cur = np.concatenate([np.stack([r[:, 0], m, r[:, 2]], axis=1),
+                              np.stack([m, r[:, 1], r[:, 2]], axis=1)])
+    return np.concatenate(done) if done else tris[:0]
+
+
+def _dot(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    return np.einsum("ij,ij->i", u, v)
+
+
+def closest_points(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
+    """Closest point to each ``p[i]`` on triangle ``(a[i], b[i], c[i])`` (Ericson,
+    Real-Time Collision Detection, 5.1.5), vectorised. Triangles must not be degenerate."""
+    ab, ac = b - a, c - a
+    ap, bp, cp = p - a, p - b, p - c
+    d1, d2 = _dot(ab, ap), _dot(ac, ap)
+    d3, d4 = _dot(ab, bp), _dot(ac, bp)
+    d5, d6 = _dot(ab, cp), _dot(ac, cp)
+    va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
+    out = np.empty_like(p)
+    todo = np.ones(len(p), dtype=bool)
+
+    def take(mask: np.ndarray, value: np.ndarray) -> None:
+        m = mask & todo
+        out[m] = value[m]
+        todo[m] = False
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        take((d1 <= 0) & (d2 <= 0), a)
+        take((d3 >= 0) & (d4 <= d3), b)
+        take((d6 >= 0) & (d5 <= d6), c)
+        take((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + (d1 / (d1 - d3))[:, None] * ab)
+        take((vb <= 0) & (d2 >= 0) & (d6 <= 0), a + (d2 / (d2 - d6))[:, None] * ac)
+        take((va <= 0) & (d4 - d3 >= 0) & (d5 - d6 >= 0),
+             b + ((d4 - d3) / ((d4 - d3) + (d5 - d6)))[:, None] * (c - b))
+        s = va + vb + vc
+        take(todo.copy(), a + (vb / s)[:, None] * ab + (vc / s)[:, None] * ac)
+    return out
+
+
+def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
+               max_mm: float = 3.0, resolution: float = 1.0, edge_pad: float = 0.45,
+               neighbours: int = 12, chunk: int = 50000) -> WallResult:
+    """Thinnest wall, skin and edge of ``mesh``. ``limits`` gives, per kind, named
+    thresholds ({"wall": {"min": 1.2}, "skin": {"min": 0.6}}) for which the area thinner
+    than that is reported."""
+    limits = limits or {}
+    t = mesh.tris[mesh.areas > 1e-12]
+    t = refine(t, resolution)
+    cr = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    area = 0.5 * np.linalg.norm(cr, axis=1)
+    keep = area > 1e-12
+    t, cr, area = t[keep], cr[keep], area[keep]
+    n = cr / (2.0 * area[:, None])
+    p = t.mean(axis=1)
+    # Candidates come from ONE search in 6-D, position plus the normal scaled by s: each
+    # triangle is stored as (q, s·n_q) and looked up as (p, -s·n_p). Its distance squared is
+    # |p - q|² + s²·|n_q + n_p|². A real partner is within ``reach`` and faces within 30° of
+    # opposite, so |n_q + n_p|² <= 2 - 2·cos 30°; a neighbour on the SAME surface has
+    # |n_q + n_p| near 2 and, with s = 2·reach, falls far outside the radius. The search
+    # therefore never returns the thousands of same-side neighbours a plain 3-D ball would.
+    # Of the opposite side only the ``neighbours`` nearest are measured exactly: every
+    # triangle is at most ``resolution`` across, so the one holding the true foot point is
+    # among the first few centres around it.
+    reach = max_mm + resolution      # a triangle's points lie within its longest edge of p
+    s = 2.0 * reach
+    radius = math.sqrt(reach ** 2 + s ** 2 * (2.0 - 2.0 * FACE_OPPOSITION))
+    tree = cKDTree(np.hstack([p, s * n]))
+    thick = np.full(len(p), np.inf)
+    foot = np.zeros_like(p)
+    foot_n = np.zeros_like(p)
+    for i0 in range(0, len(p), chunk):
+        idx = np.arange(i0, min(i0 + chunk, len(p)))
+        dist, nb = tree.query(np.hstack([p[idx], -s * n[idx]]), k=neighbours,
+                              distance_upper_bound=radius, workers=-1)
+        hit = np.isfinite(dist)
+        if not hit.any():
+            continue
+        pi = np.broadcast_to(idx[:, None], nb.shape)[hit]
+        qj = nb[hit].astype(np.int64)
+        ok = _dot(n[pi], n[qj]) <= -FACE_OPPOSITION
+        pi, qj = pi[ok], qj[ok]
+        if not len(pi):
+            continue
+        q = closest_points(p[pi], t[qj, 0], t[qj, 1], t[qj, 2])
+        g = q - p[pi]
+        d = np.linalg.norm(g, axis=1)
+        ok = ((-_dot(g, n[pi]) > THROUGH * d) & (_dot(g, n[qj]) > THROUGH * d)
+              & (d <= max_mm))
+        if not ok.any():
+            continue
+        pi, d, q, qj = pi[ok], d[ok], q[ok], qj[ok]
+        order = np.lexsort((d, pi))                     # nearest partner per point first
+        pi, d, q, qj = pi[order], d[order], q[order], qj[order]
+        first = np.r_[True, pi[1:] != pi[:-1]]
+        better = d[first] < thick[pi[first]]
+        sel = pi[first][better]
+        thick[sel] = d[first][better]
+        foot[sel] = q[first][better]
+        foot_n[sel] = n[qj[first][better]]
+    thick[~np.isfinite(thick)] = np.nan
+    kind = np.where(np.abs(n[:, 2]) >= FACE_OPPOSITION, 1, 0)
+    thin = np.flatnonzero(np.isfinite(thick))
+    if len(thin):
+        near = _sharp_edge_distance(mesh, p[thin], edge_pad) < edge_pad
+        taper = _dot(n[thin], foot_n[thin]) > -math.cos(math.radians(TAPER_DEG))
+        kind[thin[near | taper]] = 2
+    mins, ats, areas = {}, {}, {}
+    for k, name in enumerate(KINDS):
+        sel = np.flatnonzero((kind == k) & np.isfinite(thick))
+        if len(sel):
+            j = sel[np.argmin(thick[sel])]
+            mins[name] = float(thick[j])
+            ats[name] = [float(x) for x in 0.5 * (p[j] + foot[j])]
+        else:
+            mins[name], ats[name] = None, None
+        tk = np.nan_to_num(thick, nan=np.inf)
+        areas[name] = {lim_name: float(area[(kind == k) & (tk < lim)].sum())
+                       for lim_name, lim in limits.get(name, {}).items()}
+    return WallResult(min_mm=mins, at_mm=ats, thin_area_mm2=areas, max_mm=max_mm,
+                      resolution_mm=resolution, edge_pad_mm=edge_pad, samples=len(p),
+                      thickness=thick, kind=kind, sample_tris=t)
+
+
+def sharp_edges(mesh: Mesh, angle_deg: float = 30.0) -> np.ndarray:
+    """Mesh edges where the two faces meet at more than ``angle_deg``, as (m, 2, 3)."""
+    verts, faces = weld(mesh)
+    nrm = mesh.normals
+    e = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    f = np.tile(np.arange(len(faces)), 3)
+    key = np.sort(e, axis=1)
+    order = np.lexsort((key[:, 1], key[:, 0]))
+    key, f = key[order], f[order]
+    pair = np.flatnonzero((key[1:] == key[:-1]).all(axis=1))
+    # (an edge with three or more faces pairs up more than once; it is sharp anyway)
+    dots = _dot(nrm[f[pair]], nrm[f[pair + 1]])
+    sharp = key[pair][dots < math.cos(math.radians(angle_deg))]
+    return verts[sharp]
+
+
+def _sharp_edge_distance(mesh: Mesh, pts: np.ndarray, pad: float) -> np.ndarray:
+    """Distance from each point to the nearest sharp edge (inf beyond ``pad``)."""
+    seg = sharp_edges(mesh)
+    if not len(seg):
+        return np.full(len(pts), np.inf)
+    step = pad / 4.0
+    ln = np.linalg.norm(seg[:, 1] - seg[:, 0], axis=1)
+    k = np.maximum(1, np.ceil(ln / step).astype(int))
+    rep = np.repeat(np.arange(len(seg)), k + 1)
+    frac = np.concatenate([np.linspace(0.0, 1.0, kk + 1) for kk in k])
+    samples = seg[rep, 0] + frac[:, None] * (seg[rep, 1] - seg[rep, 0])
+    d, _ = cKDTree(samples).query(pts, distance_upper_bound=2.0 * pad, workers=-1)
+    return np.maximum(d - step / 2.0, 0.0)

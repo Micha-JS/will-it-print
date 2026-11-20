@@ -1,0 +1,106 @@
+# Will it print? 🖨️
+
+**FDM lint for 3D-print meshes.** Point it at an STL and find out — before you slice, before
+you wait four hours, before the print fails — whether the part is watertight, whether its
+walls are thick enough to extrude, and where it hangs out over thin air.
+
+```console
+$ will-it-print demo_pot_thin.stl --profile p1s-petg
+demo_pot_thin.stl  (p1s-petg: Bambu Lab P1S, PETG)
+  size        104.0 × 104.0 × 60.0 mm, 1792 triangles, volume 33.2 cm³
+  watertight  yes  (open 0, overshared 0, flipped 0, shells 1)
+  overhang    <=45° 92.1%  45-55° 0.0%  >55° 7.9%  (bed 5025 mm²)
+  thinnest    wall 0.92 mm, floor/roof 2.00 mm, edges 0.92 mm
+  ! warning overhang 1342 mm² (7.9 % of the down-facing area) steeper than 45° from vertical, steepest 69°: support, a chamfer, or a bridge
+  ✗ error   wall     thinnest wall 0.92 mm at (39.2 × 7.7 × 3.0), under 1.2 mm; 15856.3 mm² of surface is that thin
+  => FAIL
+```
+
+![Overhang and thickness heatmaps of a demo pot](docs/demo.png)
+
+*Left: the lip's underside hangs out further than 45°. Right: the wall gets thinner towards
+the bottom — red is under the printer's minimum, amber under the recommended thickness.*
+
+## Install
+
+```bash
+pip install "will-it-print[plot] @ git+https://github.com/Micha-JS/will-it-print"
+```
+
+Python 3.11 or newer. The checks need only `numpy` and `scipy`; `[plot]` adds `matplotlib`
+for the heatmaps.
+
+## Use it
+
+```bash
+will-it-print part.stl                             # check against a cautious default
+will-it-print part.stl --profile p1s-petg          # a built-in profile ...
+will-it-print part.stl --profile my-printer.toml   # ... or your own
+will-it-print part.stl --png part.png              # draw the heatmaps
+will-it-print *.stl --json                         # for scripts and CI
+```
+
+It exits with `0` when nothing is wrong, `1` when something is (so it can stop a CI job or an
+export script), and `2` when a file or flag can't be read.
+
+From Python:
+
+```python
+from will_it_print import read_stl, lint, profiles
+
+report = lint(read_stl("part.stl"), profiles.load("p1s-petg"))
+if not report.ok:
+    for f in report.findings:
+        print(f.severity, f.check, f.message)
+```
+
+## What it checks
+
+| Check | Question | How |
+|---|---|---|
+| **Watertight** | Will the slicer have to guess? | Every edge shared by exactly two triangles running opposite ways; open edges, internal walls, flipped triangles and inside-out meshes are errors. |
+| **Wall** | Is there enough to extrude? | Wherever two surfaces face each other across material with nearly parallel faces, their distance — exact on the mesh, not vertex to vertex. Judged in **line widths**. |
+| **Floor / roof** | Enough layers? | The same, for surfaces lying flat. Judged in **layer heights**. |
+| **Edges** | Just a sharp tip? | Knife edges and chamfer tips always run out to zero. They are listed, never failed: the slicer prints them down to one line. |
+| **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed. |
+| **Size and bed** | Does it fit, will it stick? | Bounding box against the build volume; area touching the bed. |
+
+How the wall check tells a wall from a hole, a corner or a chamfer is explained at the top of
+[`wall.py`](src/will_it_print/wall.py); the overhang convention at the top of
+[`overhang.py`](src/will_it_print/overhang.py).
+
+## Profiles
+
+A profile is a few numbers in a TOML file. Two come built in:
+
+| | `generic-fdm-0.4` | `p1s-petg` |
+|---|---|---|
+| min / recommended wall | 0.84 / 1.26 mm | 1.2 / 1.32 mm |
+| min / recommended floor | 0.6 / 0.8 mm | 0.6 / 0.8 mm |
+| max overhang | 45° | 45° |
+| build volume | not checked | 256 × 256 × 256 mm |
+
+Copy one from [`src/will_it_print/profiles/`](src/will_it_print/profiles/), change the numbers
+to your printer and material, and pass the file with `--profile`.
+
+## What it does not do (yet)
+
+- **Bridges.** A flat ceiling held at both ends prints fine without support; right now it is
+  counted as a 90° overhang.
+- **Slicing.** It does not replace your slicer — it tells you what to fix before you open it.
+- **Other formats.** STL only for now (binary and ASCII); 3MF is next.
+
+## Develop
+
+```bash
+uv sync
+uv run pytest
+uv run python examples/make_demo.py    # rebuild docs/demo.png
+```
+
+The test parts are built from numbers alone (`will_it_print.shapes`), so every expected value
+is known by construction.
+
+## License
+
+MIT

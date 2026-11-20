@@ -1,0 +1,45 @@
+[project]
+name = "will-it-print"
+version = "0.1.0.dev0"
+description = "Will it print? FDM lint: check STL meshes before you slice — watertight, walls, overhangs."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+]
+keywords = ["3d-printing", "fdm", "stl", "lint", "mesh", "overhang", "wall-thickness"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Manufacturing",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.7"]
+
+[project.scripts]
+will-it-print = "will_it_print.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "matplotlib>=3.7"]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/will_it_print"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["B905"]   # zip() over lists of known equal length
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

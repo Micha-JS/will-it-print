@@ -1,0 +1,127 @@
+"""Run every check against a profile and turn the numbers into findings."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .manifold import ManifoldResult, check_manifold
+from .mesh import Mesh
+from .overhang import OverhangResult, check_overhang
+from .profiles import Profile
+from .wall import WallResult, check_wall
+
+ERROR, WARNING, INFO = "error", "warning", "info"
+
+
+@dataclass(frozen=True)
+class Finding:
+    severity: str
+    check: str
+    message: str
+
+
+@dataclass
+class Report:
+    profile: Profile
+    size_mm: list[float]
+    manifold: ManifoldResult
+    overhang: OverhangResult
+    wall: WallResult | None
+    findings: list[Finding] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not any(f.severity == ERROR for f in self.findings)
+
+    def to_dict(self) -> dict:
+        return {"ok": self.ok, "profile": self.profile.name, "size_mm": self.size_mm,
+                "findings": [f.__dict__ for f in self.findings],
+                "manifold": self.manifold.to_dict(), "overhang": self.overhang.to_dict(),
+                "wall": self.wall.to_dict() if self.wall else None}
+
+
+def lint(mesh: Mesh, profile: Profile, *, wall: bool = True,
+         resolution: float = 1.0) -> Report:
+    lo, hi = mesh.bounds
+    size = [float(x) for x in hi - lo]
+    man = check_manifold(mesh)
+    ovh = check_overhang(mesh, profile.max_overhang_deg)
+    wal = None
+    if wall:
+        wal = check_wall(mesh, {"wall": {"min": profile.min_wall_mm,
+                                         "recommended": profile.recommended_wall_mm},
+                                "skin": {"min": profile.min_skin_mm,
+                                         "recommended": profile.recommended_skin_mm},
+                                "edge": {"line": profile.line_width_mm}},
+                         max_mm=max(3.0, 2.0 * profile.recommended_wall_mm),
+                         resolution=resolution, edge_pad=profile.line_width_mm)
+    r = Report(profile=profile, size_mm=size, manifold=man, overhang=ovh, wall=wal)
+    add = r.findings.append
+
+    # --- watertightness
+    if man.open_edges:
+        add(Finding(ERROR, "manifold", f"{man.open_edges} open edge(s): the surface has holes"))
+    if man.overshared_edges:
+        add(Finding(ERROR, "manifold", f"{man.overshared_edges} edge(s) shared by three or "
+                    "more triangles: an internal wall or touching bodies"))
+    if man.flipped_edges:
+        add(Finding(ERROR, "manifold", f"{man.flipped_edges} edge(s) with inconsistent "
+                    "winding: some triangles face the wrong way"))
+    if man.volume_mm3 < 0:
+        add(Finding(ERROR, "manifold", "negative volume: the mesh is inside out"))
+    if man.degenerate:
+        add(Finding(WARNING, "manifold", f"{man.degenerate} degenerate (zero-area) triangle(s)"))
+    if man.shells > 1:
+        add(Finding(WARNING, "manifold", f"{man.shells} separate shells: several bodies, "
+                    "or an enclosed void"))
+
+    # --- build volume
+    if profile.build_volume_mm:
+        fits = all(s <= b for s, b in zip(sorted(size), sorted(profile.build_volume_mm)))
+        as_is = all(s <= b for s, b in zip(size, profile.build_volume_mm))
+        if not fits:
+            add(Finding(ERROR, "size", f"{_fmt3(size)} mm does not fit the build volume "
+                        f"{_fmt3(profile.build_volume_mm)} mm in any axis-aligned pose"))
+        elif not as_is:
+            add(Finding(WARNING, "size", "does not fit as oriented; it fits when turned"))
+
+    # --- first layer
+    if ovh.bed_area_mm2 <= 0:
+        add(Finding(ERROR, "bed", "nothing lies flat on the bed: the part needs a flat "
+                    "bottom face, or a different orientation"))
+    elif ovh.bed_area_mm2 < 25.0:
+        add(Finding(WARNING, "bed", f"only {ovh.bed_area_mm2:.1f} mm² on the bed: poor "
+                    "adhesion, consider a brim or another orientation"))
+
+    # --- overhangs
+    if ovh.steep_area_mm2 > 0:
+        share = 100.0 * ovh.steep_area_mm2 / ovh.down_area_mm2
+        add(Finding(WARNING, "overhang", f"{ovh.steep_area_mm2:.0f} mm² ({share:.1f} % of the "
+                    f"down-facing area) steeper than {profile.max_overhang_deg:g}° from vertical,"
+                    f" steepest {ovh.steepest_deg:.0f}°: support, a chamfer, or a bridge"))
+
+    # --- walls (line widths), skins (layers), edges (information only)
+    if wal is not None:
+        for kind, lo, rec, what in (
+                ("wall", profile.min_wall_mm, profile.recommended_wall_mm, "wall"),
+                ("skin", profile.min_skin_mm, profile.recommended_skin_mm,
+                 "floor / roof / ledge")):
+            mn = wal.min_mm[kind]
+            if mn is None:
+                continue
+            where = f" at ({_fmt3(wal.at_mm[kind])})"
+            if mn < lo:
+                add(Finding(ERROR, kind, f"thinnest {what} {mn:.2f} mm{where}, under {lo:g} mm;"
+                            f" {wal.thin_area_mm2[kind]['min']:.1f} mm² of surface is that thin"))
+            elif mn < rec:
+                add(Finding(WARNING, kind, f"thinnest {what} {mn:.2f} mm{where}, under the "
+                            f"recommended {rec:g} mm"))
+        edge = wal.thin_area_mm2["edge"].get("line", 0.0)
+        if edge > 0:
+            add(Finding(INFO, "edge", f"{edge:.1f} mm² of sharp edges and taper tips thinner "
+                        f"than one line ({profile.line_width_mm:g} mm): the slicer leaves "
+                        "those off"))
+    return r
+
+
+def _fmt3(v) -> str:
+    return " × ".join(f"{x:.1f}" for x in v)
