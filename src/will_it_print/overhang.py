@@ -18,17 +18,34 @@ BRIDGES. Given ``bridge_max_mm``, flat ceilings held at both ends are found firs
 without support. The angle bands still show the raw geometry. A bridge longer than the limit
 is reported by ``lint`` on its own, not hidden.
 
-What this does NOT know yet: how small an overhang is too small to matter. It reports area
-and where; judging is yours.
+SPOTS. What is left steep is grouped into SPOTS (``Island``): steep triangles sharing an
+edge belong together. Each spot gets its area, its steepest angle, where it is, and its
+REACH: how far it sticks out sideways (in plan view) from the nearest rim edge that is held
+from below (same rule as for bridges). A lip that hangs out 4 mm has a reach of 4 mm,
+however wide it runs round the part. ``lint`` decides which spots are too small to matter.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-from .bridge import Bridge, find_bridges
-from .mesh import Mesh
+from .bridge import Bridge, find_bridges, patches, rim
+from .mesh import Mesh, neighbours, weld
+from .wall import refine_tracked
+
+
+@dataclass(frozen=True)
+class Island:
+    """One spot of steep overhang: steep triangles that share edges."""
+    area_mm2: float
+    steepest_deg: float
+    at_mm: list[float]        # a point of the spot, near its middle
+    z_mm: float               # its lowest point, above the bed
+    reach_mm: float | None    # how far it sticks out from a held edge; None: held nowhere
+
+    def to_dict(self) -> dict:
+        return asdict(self)
 
 
 @dataclass(frozen=True)
@@ -40,7 +57,7 @@ class OverhangResult:
     bed_area_mm2: float           # area resting on the bed (the first layer's footprint)
     steep_area_mm2: float         # steeper than max_angle_deg, bridges taken out
     steepest_deg: float           # steepest down-facing angle off the bed, bridges left out
-    steep_zone_z_mm: list[float] = field(default_factory=list)  # heights with steep area
+    islands: list[Island] = field(default_factory=list)   # largest first
     bridge_max_mm: float | None = None    # None: bridges were not looked for
     bridges: list[Bridge] = field(default_factory=list)   # longest first
     bridged_area_mm2: float = 0.0
@@ -50,6 +67,8 @@ class OverhangResult:
     # per triangle: share of its area printed as a bridge, 0..1
     bridge_span_mm: np.ndarray | None = field(default=None, repr=False, compare=False)
     # per triangle: longest bridge crossing through it, NaN if none
+    island: np.ndarray | None = field(default=None, repr=False, compare=False)
+    # per triangle: index into ``islands``, -1 when not part of one
 
     @property
     def long_bridges(self) -> list[Bridge]:
@@ -58,9 +77,10 @@ class OverhangResult:
         return [b for b in self.bridges if b.span_mm > self.bridge_max_mm]
 
     def to_dict(self) -> dict:
-        skip = {"angle_deg", "bridged", "bridge_span_mm", "bridges"}
+        skip = {"angle_deg", "bridged", "bridge_span_mm", "bridges", "island", "islands"}
         d = {k: v for k, v in self.__dict__.items() if k not in skip}
         d["bridges"] = [b.to_dict() for b in self.bridges]
+        d["islands"] = [i.to_dict() for i in self.islands]
         d["steep_share"] = self.steep_area_mm2 / self.down_area_mm2 if self.down_area_mm2 else 0.0
         return d
 
@@ -90,14 +110,63 @@ def check_overhang(mesh: Mesh, max_angle_deg: float = 45.0, *,
     steep_all = over & (angle > max_angle_deg)
     steep = steep_all & (bridged < 0.5)          # where the leftover overhang is
     shown = over & (bridged < 0.999)
-    zs = np.round(t[steep][:, :, 2].mean(axis=1), 0) if steep.any() else np.array([])
+    islands, island = _islands(mesh, steep, angle, loose, over & steep_all, z_bed, resolution)
     return OverhangResult(
         max_angle_deg=float(max_angle_deg), bands_deg=[float(b) for b in bands],
         band_area_mm2=[float(x) for x in band_area],
         down_area_mm2=float(a[over].sum()), bed_area_mm2=float(a[down & on_bed].sum()),
         steep_area_mm2=float((a * loose)[steep_all].sum()),
         steepest_deg=float(np.nanmax(angle[shown])) if shown.any() else 0.0,
-        steep_zone_z_mm=sorted({float(z) for z in zs})[:50],
+        islands=islands,
         bridge_max_mm=None if bridge_max_mm is None else float(bridge_max_mm),
         bridges=bridges, bridged_area_mm2=float((a * bridged).sum()),
-        angle_deg=angle, bridged=bridged, bridge_span_mm=span)
+        angle_deg=angle, bridged=bridged, bridge_span_mm=span, island=island)
+
+
+def _islands(mesh: Mesh, steep: np.ndarray, angle: np.ndarray, loose: np.ndarray,
+             hangs: np.ndarray, z_bed: float, resolution: float
+             ) -> tuple[list[Island], np.ndarray]:
+    island = np.full(len(mesh), -1)
+    if not steep.any():
+        return [], island
+    t, a = mesh.tris, mesh.areas
+    verts, faces = weld(mesh)
+    nb = neighbours(faces, len(verts))
+    label = patches(steep, nb)
+    si = np.flatnonzero(steep)
+    found = []
+    for lab in np.unique(label[si]):
+        spot = si[label[si] == lab]
+        w = a[spot] * loose[spot]
+        cen = t[spot].mean(axis=1)
+        mid = (cen * a[spot, None]).sum(axis=0) / max(a[spot].sum(), 1e-30)
+        at = cen[np.argmin(np.linalg.norm(cen - mid, axis=1))]
+        seg_a, seg_b, held = rim(spot, steep, nb, faces, verts, hangs)
+        reach = None
+        if held.any():
+            small, _ = refine_tracked(t[spot], resolution)
+            pts = np.unique(small.reshape(-1, 3)[:, :2], axis=0)
+            reach = float(_dist_to_segments(pts, seg_a[held, :2], seg_b[held, :2]).max())
+        found.append((spot, Island(area_mm2=float(w.sum()),
+                                   steepest_deg=float(np.nanmax(angle[spot])),
+                                   at_mm=[float(x) for x in at],
+                                   z_mm=float(t[spot][:, :, 2].min() - z_bed),
+                                   reach_mm=reach)))
+    found.sort(key=lambda f: -f[1].area_mm2)
+    for k, (spot, _) in enumerate(found):
+        island[spot] = k
+    return [f[1] for f in found], island
+
+
+def _dist_to_segments(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """For each 2-D point, the distance to the nearest of the segments a -> b."""
+    out = np.full(len(p), np.inf)
+    e = b - a
+    ee = np.maximum((e * e).sum(axis=1), 1e-30)
+    chunk = max(1, 2_000_000 // max(1, len(a)))
+    for s in range(0, len(p), chunk):
+        q = p[s:s + chunk, None, :] - a[None, :, :]
+        u = np.clip((q * e).sum(axis=2) / ee, 0.0, 1.0)
+        d = np.linalg.norm(q - u[..., None] * e, axis=2)
+        out[s:s + chunk] = d.min(axis=1)
+    return out

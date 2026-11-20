@@ -101,3 +101,25 @@ def weld(mesh: Mesh) -> tuple[np.ndarray, np.ndarray]:
     pts = mesh.tris.reshape(-1, 3).astype(np.float32) + np.float32(0.0)
     verts, inverse = np.unique(pts, axis=0, return_inverse=True)
     return verts.astype(np.float64), inverse.reshape(-1, 3)
+
+
+def neighbours(faces: np.ndarray, n_vert: int) -> np.ndarray:
+    """``nb[i, k]``: the triangle across edge k (corner k to k+1) of triangle i, or -1
+    when that edge is open or shared by more than two triangles."""
+    m = len(faces)
+    v0 = faces.ravel()                                   # row i*3+k: corner k of tri i
+    v1 = faces[:, [1, 2, 0]].ravel()
+    key = np.minimum(v0, v1).astype(np.int64) * n_vert + np.maximum(v0, v1)
+    _, inv, count = np.unique(key, return_inverse=True, return_counts=True)
+    inv = inv.ravel()
+    order = np.argsort(inv, kind="stable")
+    starts = np.concatenate([[0], np.cumsum(count)[:-1]])
+    pair = starts[count == 2]
+    r1, r2 = order[pair], order[pair + 1]
+    other = np.full(3 * m, -1)
+    other[r1], other[r2] = r2 // 3, r1 // 3
+    nb = other.reshape(m, 3)
+    same = (faces[:, 0] == faces[:, 1]) | (faces[:, 1] == faces[:, 2]) \
+        | (faces[:, 2] == faces[:, 0])
+    nb[same] = -1
+    return nb

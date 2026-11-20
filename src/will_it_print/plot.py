@@ -37,9 +37,27 @@ def heatmaps(mesh: Mesh, report: Report, path: str, *, elev: float = -25.0,
         ax.view_init(elev=elev, azim=azim)
         ax.set_axis_off()
         ax.set_title(_title(name, report), fontsize=10)
+        if name == "overhang":
+            _number_spots(ax, mesh, report, _view_dir(elev, azim))
     fig.subplots_adjust(left=0.0, right=1.0, bottom=0.0, top=0.9, wspace=0.0)
     fig.savefig(path, facecolor="white", bbox_inches="tight", pad_inches=0.15)
     plt.close(fig)
+
+
+def _number_spots(ax, mesh: Mesh, r: Report, toward_eye: np.ndarray) -> None:
+    """Put the spot numbers of the findings on each spot, at its part nearest the eye."""
+    from .lint import SHOWN_SPOTS
+    ovh = r.overhang
+    if ovh.island is None:
+        return
+    cen = mesh.tris.mean(axis=1)
+    big = [k for k, i in enumerate(ovh.islands) if i.area_mm2 >= r.profile.min_overhang_mm2]
+    for n, k in enumerate(big[:SHOWN_SPOTS]):
+        mine = np.flatnonzero(ovh.island == k)
+        at = cen[mine[np.argmax(cen[mine] @ toward_eye)]]
+        ax.text(*at, str(n + 1), fontsize=11, fontweight="bold", ha="center",
+                va="center", zorder=10,
+                bbox={"boxstyle": "circle,pad=0.25", "fc": "white", "ec": "black", "lw": 0.8})
 
 
 def _title(name: str, r: Report) -> str:
@@ -58,6 +76,7 @@ def _unit_normals(tris: np.ndarray) -> np.ndarray:
 
 
 def _view_dir(elev: float, azim: float) -> np.ndarray:
+    """Unit vector from the scene toward the eye, as matplotlib's ``view_init`` puts it."""
     e, a = np.radians(elev), np.radians(azim)
     return np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
 

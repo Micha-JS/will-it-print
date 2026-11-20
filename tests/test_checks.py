@@ -164,6 +164,61 @@ def test_lint_long_bridge_warns_short_one_informs():
     assert "70 mm" in next(f.message for f in long.findings if f.check == "bridge")
 
 
+# --- overhang spots -------------------------------------------------------------------
+
+def _t_shape(reach: float = 10.0):
+    """A post with a deck sticking out ``reach`` to BOTH sides: two separate spots."""
+    return shapes.prism([(reach, 0), (reach + 5, 0), (reach + 5, 10), (2 * reach + 5, 10),
+                         (2 * reach + 5, 13), (0, 13), (0, 10), (reach, 10)], 10.0)
+
+
+def test_ledge_is_one_spot_that_sticks_out_its_reach():
+    r = check_overhang(shapes.ledge(reach=20, depth=10), 45.0, bridge_max_mm=58.0)
+    [i] = r.islands
+    assert i.area_mm2 == pytest.approx(200.0) and i.reach_mm == pytest.approx(20.0)
+    assert i.steepest_deg == pytest.approx(90.0) and i.z_mm == pytest.approx(10.0)
+    assert (r.island >= 0).sum() == 2                # the two triangles of the underside
+
+
+def test_t_shape_has_two_spots():
+    r = check_overhang(_t_shape(10.0), 45.0, bridge_max_mm=58.0)
+    assert [i.area_mm2 for i in r.islands] == pytest.approx([100.0, 100.0])
+    assert [i.reach_mm for i in r.islands] == pytest.approx([10.0, 10.0])
+
+
+def test_bridge_with_a_ledge_leaves_only_the_ledge():
+    m = shapes.prism([(0, 0), (5, 0), (5, 10), (25, 10), (25, 0), (30, 0), (30, 10),
+                      (38, 10), (38, 13), (0, 13)], 10.0)
+    [i] = check_overhang(m, 45.0, bridge_max_mm=58.0).islands
+    assert i.area_mm2 == pytest.approx(80.0) and i.reach_mm == pytest.approx(8.0)
+
+
+def test_pot_lip_is_one_spot():
+    r = check_overhang(shapes.pot(wall=0.9, lip=4.0), 45.0, bridge_max_mm=58.0)
+    [i] = r.islands
+    assert i.reach_mm == pytest.approx(4.0, abs=0.01)
+    assert i.area_mm2 == pytest.approx(r.steep_area_mm2)
+
+
+def test_lint_lists_spots_and_waves_tiny_ones_through():
+    prof = profiles.load("p1s-petg")
+    r = lint(_t_shape(10.0), prof, wall=False)
+    spots = [f for f in r.findings if f.check == "overhang"]
+    assert len(spots) == 2 and all(f.severity == "warning" for f in spots)
+    assert spots[0].message.startswith("spot 1:") and "sticks out 10.0 mm" in spots[0].message
+    tiny = lint(shapes.ledge(reach=1.0, depth=1.0), prof, wall=False)   # 1 mm² underside
+    assert [(f.severity, f.check) for f in tiny.findings
+            if f.check == "overhang"] == [("info", "overhang")]
+
+
+def test_profile_without_new_fields_still_loads(tmp_path):
+    text = profiles.resources.files("will_it_print.profiles").joinpath("p1s-petg.toml")
+    lines = [ln for ln in text.read_text().splitlines() if "min_overhang_mm2" not in ln]
+    f = tmp_path / "old.toml"
+    f.write_text("\n".join(lines))
+    assert profiles.load(str(f)).min_overhang_mm2 == 2.0
+
+
 # --- wall ----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("wall", [0.6, 1.0, 1.5])

@@ -10,6 +10,7 @@ from .profiles import Profile
 from .wall import WallResult, check_wall
 
 ERROR, WARNING, INFO = "error", "warning", "info"
+SHOWN_SPOTS = 5            # overhang spots listed one by one, largest first
 
 
 @dataclass(frozen=True)
@@ -93,12 +94,23 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True,
         add(Finding(WARNING, "bed", f"only {ovh.bed_area_mm2:.1f} mm² on the bed: poor "
                     "adhesion, consider a brim or another orientation"))
 
-    # --- overhangs
-    if ovh.steep_area_mm2 > 0:
-        share = 100.0 * ovh.steep_area_mm2 / ovh.down_area_mm2
-        add(Finding(WARNING, "overhang", f"{ovh.steep_area_mm2:.0f} mm² ({share:.1f} % of the "
-                    f"down-facing area) steeper than {profile.max_overhang_deg:g}° from vertical,"
-                    f" steepest {ovh.steepest_deg:.0f}°: support, a chamfer, or a bridge"))
+    # --- overhangs, spot by spot (bridges are already out)
+    lim_deg, small = profile.max_overhang_deg, profile.min_overhang_mm2
+    big = [(k, i) for k, i in enumerate(ovh.islands) if i.area_mm2 >= small]
+    tiny = [i for i in ovh.islands if i.area_mm2 < small]
+    for k, i in big[:SHOWN_SPOTS]:
+        held = ("held nowhere from below" if i.reach_mm is None
+                else f"sticks out {i.reach_mm:.1f} mm")
+        add(Finding(WARNING, "overhang", f"spot {k + 1}: {i.area_mm2:.0f} mm² steeper than "
+                    f"{lim_deg:g}° at ({_fmt3(i.at_mm)}), steepest {i.steepest_deg:.0f}°, "
+                    f"{held}: support, a chamfer, or a bridge"))
+    if len(big) > SHOWN_SPOTS:
+        rest = big[SHOWN_SPOTS:]
+        add(Finding(WARNING, "overhang", f"... and {len(rest)} more spot(s), "
+                    f"{sum(i.area_mm2 for _, i in rest):.0f} mm²"))
+    if tiny:
+        add(Finding(INFO, "overhang", f"{len(tiny)} spot(s) under {small:g} mm² "
+                    f"({sum(i.area_mm2 for i in tiny):.1f} mm² in all): too small to matter"))
 
     # --- bridges (their area is already out of the overhang above)
     lim = profile.bridge_max_mm

@@ -9,16 +9,16 @@ $ will-it-print demo_pot_thin.stl --profile p1s-petg
 demo_pot_thin.stl  (p1s-petg: Bambu Lab P1S, PETG)
   size        104.0 × 104.0 × 60.0 mm, 1792 triangles, volume 33.2 cm³
   watertight  yes  (open 0, overshared 0, flipped 0, shells 1)
-  overhang    <=45° 92.1%  45-55° 0.0%  >55° 7.9%  (bed 5025 mm²)
+  overhang    <=45° 92.1%  45-55° 0.0%  >55° 7.9%  (bed 5025 mm², 1 spot(s) to fix)
   thinnest    wall 0.92 mm, floor/roof 2.00 mm, edges 0.92 mm
-  ! warning overhang 1342 mm² (7.9 % of the down-facing area) steeper than 45° from vertical, steepest 69°: support, a chamfer, or a bridge
+  ! warning overhang spot 1: 1342 mm² steeper than 45° at (-33.7 × -36.0 × 56.5), steepest 69°, sticks out 4.0 mm: support, a chamfer, or a bridge
   ✗ error   wall     thinnest wall 0.92 mm at (39.2 × 7.7 × 3.0), under 1.2 mm; 15856.3 mm² of surface is that thin
   => FAIL
 ```
 
 ![Overhang and thickness heatmaps of a demo pot](docs/demo.png)
 
-*Left: the lip's underside hangs out further than 45°. Right: the wall gets thinner towards
+*Left: the lip's underside hangs out further than 45° — spot 1 in the findings. Right: the wall gets thinner towards
 the bottom — red is under the printer's minimum, amber under the recommended thickness.*
 
 ## Install
@@ -62,7 +62,7 @@ if not report.ok:
 | **Wall** | Is there enough to extrude? | Wherever two surfaces face each other across material with nearly parallel faces, their distance — exact on the mesh, not vertex to vertex. Judged in **line widths**. |
 | **Floor / roof** | Enough layers? | The same, for surfaces lying flat. Judged in **layer heights**. |
 | **Edges** | Just a sharp tip? | Knife edges and chamfer tips always run out to zero. They are listed, never failed: the slicer prints them down to one line. |
-| **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed and without bridges. |
+| **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed and without bridges. What is too steep is listed **spot by spot**: area, where, steepest angle, and how far it sticks out from where it is held. |
 | **Bridges** | Can it span the gap? | A flat ceiling counts as a bridge where a straight line through it lands on a wall at **both** ends. Its span is judged against the profile; a ledge held on one side stays an overhang. |
 | **Size and bed** | Does it fit, will it stick? | Bounding box against the build volume; area touching the bed. |
 
@@ -81,6 +81,7 @@ A profile is a few numbers in a TOML file. Two come built in:
 | min / recommended floor | 0.6 / 0.8 mm | 0.6 / 0.8 mm |
 | max overhang | 45° | 45° |
 | max bridge | 30 mm | 58 mm |
+| overhang spots smaller than this are only listed | 2 mm² | 2 mm² |
 | build volume | not checked | 256 × 256 × 256 mm |
 
 Copy one from [`src/will_it_print/profiles/`](src/will_it_print/profiles/), change the numbers

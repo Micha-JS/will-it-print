@@ -36,7 +36,7 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from .mesh import Mesh, weld
+from .mesh import Mesh, neighbours, weld
 from .wall import refine_tracked
 
 CEILING_TILT_DEG = 10.0     # a ceiling lies within this of horizontal
@@ -79,46 +79,20 @@ def find_bridges(mesh: Mesh, *, max_overhang_deg: float = 45.0, bed_eps: float =
     hangs = down & (angle > max_overhang_deg)       # a neighbour like this holds nothing
 
     verts, faces = weld(mesh)
-    nb = _neighbours(faces, len(verts))
-    z = verts[:, 2]
+    nb = neighbours(faces, len(verts))
 
-    # patches: ceiling triangles joined across shared edges
     ci = np.flatnonzero(ceiling)
-    rows, cols = [], []
-    for k in range(3):
-        u = nb[ci, k]
-        ok = u >= 0
-        ok[ok] = ceiling[u[ok]]
-        rows.append(ci[ok])
-        cols.append(u[ok])
-    rows, cols = np.concatenate(rows), np.concatenate(cols)
-    g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n_tri, n_tri))
-    _, label = connected_components(g, directed=False)
+    label = patches(ceiling, nb)
 
     bridged = np.zeros(n_tri)
     span_tri = np.full(n_tri, np.nan)
     found: list[Bridge] = []
     for lab in np.unique(label[ci]):
         patch = ci[label[ci] == lab]
-        seg_a, seg_b, held = [], [], []
-        for k in range(3):
-            u = nb[patch, k]
-            rim = (u < 0) | ~ceiling[np.maximum(u, 0)]
-            if not rim.any():
-                continue
-            tt, uu = patch[rim], u[rim]
-            v0, v1 = faces[tt, k], faces[tt, (k + 1) % 3]
-            edge_low = np.minimum(z[v0], z[v1])
-            ok = uu >= 0
-            runs_down = np.zeros(len(tt), dtype=bool)
-            runs_down[ok] = z[faces[uu[ok]]].min(axis=1) < edge_low[ok] - 1e-4
-            ok[ok] = ~hangs[uu[ok]]
-            seg_a.append(verts[v0, :2])
-            seg_b.append(verts[v1, :2])
-            held.append(ok & runs_down)
-        if not seg_a:
+        seg_a, seg_b, held = rim(patch, ceiling, nb, faces, verts, hangs)
+        if not len(seg_a):
             continue
-        seg_a, seg_b, held = np.concatenate(seg_a), np.concatenate(seg_b), np.concatenate(held)
+        seg_a, seg_b = seg_a[:, :2], seg_b[:, :2]
         if not held.any():
             continue
         small, parent = refine_tracked(t[patch], resolution)
@@ -144,26 +118,46 @@ def find_bridges(mesh: Mesh, *, max_overhang_deg: float = 45.0, bed_eps: float =
     return BridgeMap(found, np.clip(bridged, 0.0, 1.0), span_tri)
 
 
-def _neighbours(faces: np.ndarray, n_vert: int) -> np.ndarray:
-    """``nb[i, k]``: the triangle across edge k (corner k to k+1) of triangle i, or -1
-    when that edge is open or shared by more than two triangles."""
-    m = len(faces)
-    v0 = faces.ravel()                                   # row i*3+k: corner k of tri i
-    v1 = faces[:, [1, 2, 0]].ravel()
-    key = np.minimum(v0, v1).astype(np.int64) * n_vert + np.maximum(v0, v1)
-    _, inv, count = np.unique(key, return_inverse=True, return_counts=True)
-    inv = inv.ravel()
-    order = np.argsort(inv, kind="stable")
-    starts = np.concatenate([[0], np.cumsum(count)[:-1]])
-    pair = starts[count == 2]
-    r1, r2 = order[pair], order[pair + 1]
-    other = np.full(3 * m, -1)
-    other[r1], other[r2] = r2 // 3, r1 // 3
-    nb = other.reshape(m, 3)
-    same = (faces[:, 0] == faces[:, 1]) | (faces[:, 1] == faces[:, 2]) \
-        | (faces[:, 2] == faces[:, 0])
-    nb[same] = -1
-    return nb
+def patches(member: np.ndarray, nb: np.ndarray) -> np.ndarray:
+    """Label per triangle: member triangles that share an edge get the same label."""
+    n_tri = len(member)
+    mi = np.flatnonzero(member)
+    rows, cols = [], []
+    for k in range(3):
+        u = nb[mi, k]
+        ok = u >= 0
+        ok[ok] = member[u[ok]]
+        rows.append(mi[ok])
+        cols.append(u[ok])
+    rows, cols = np.concatenate(rows), np.concatenate(cols)
+    g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n_tri, n_tri))
+    return connected_components(g, directed=False)[1]
+
+
+def rim(patch: np.ndarray, member: np.ndarray, nb: np.ndarray, faces: np.ndarray,
+        verts: np.ndarray, hangs: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The rim edges of a patch, ``(start (m, 3), end (m, 3), held (m,))``. An edge is HELD
+    when the triangle across it runs down from it and does not hang itself."""
+    z = verts[:, 2]
+    seg_a, seg_b, held = [], [], []
+    for k in range(3):
+        u = nb[patch, k]
+        edge = (u < 0) | ~member[np.maximum(u, 0)]
+        if not edge.any():
+            continue
+        tt, uu = patch[edge], u[edge]
+        v0, v1 = faces[tt, k], faces[tt, (k + 1) % 3]
+        edge_low = np.minimum(z[v0], z[v1])
+        ok = uu >= 0
+        runs_down = np.zeros(len(tt), dtype=bool)
+        runs_down[ok] = z[faces[uu[ok]]].min(axis=1) < edge_low[ok] - 1e-4
+        ok[ok] = ~hangs[uu[ok]]
+        seg_a.append(verts[v0])
+        seg_b.append(verts[v1])
+        held.append(ok & runs_down)
+    if not seg_a:
+        return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0, dtype=bool)
+    return np.concatenate(seg_a), np.concatenate(seg_b), np.concatenate(held)
 
 
 def _crossings(p: np.ndarray, a: np.ndarray, b: np.ndarray, held: np.ndarray) -> np.ndarray:

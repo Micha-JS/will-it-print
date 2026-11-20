@@ -33,7 +33,8 @@ def _print(path: str, r: Report) -> None:
         + [f">{bands[-1]:g}°"]
     share = "  ".join(f"{lab} {100 * a / o.down_area_mm2:.1f}%" if o.down_area_mm2 else f"{lab} -"
                       for lab, a in zip(labels, o.band_area_mm2))
-    print(f"  overhang    {share}  (bed {o.bed_area_mm2:.0f} mm²)")
+    spots = sum(i.area_mm2 >= r.profile.min_overhang_mm2 for i in o.islands)
+    print(f"  overhang    {share}  (bed {o.bed_area_mm2:.0f} mm², {spots} spot(s) to fix)")
     if o.bridges:
         print(f"  bridges     {len(o.bridges)}, longest {o.bridges[0].span_mm:.1f} mm "
               f"(limit {o.bridge_max_mm:g} mm), {o.bridged_area_mm2:.0f} mm² taken out of the "

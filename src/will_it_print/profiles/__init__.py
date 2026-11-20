@@ -22,6 +22,7 @@ class Profile:
     max_overhang_deg: float
     bridge_max_mm: float
     build_volume_mm: tuple[float, ...]
+    min_overhang_mm2: float = 2.0     # smaller overhang spots are listed, not warned
 
 
 def available() -> list[str]:
