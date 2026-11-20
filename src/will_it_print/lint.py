@@ -223,7 +223,8 @@ def suggest_pose(mesh: Mesh, profile: Profile, now_mm2: float, *,
                            resolution=resolution)
         if o.bed_area_mm2 < TURN_BED_MM2:
             continue
-        key = (to_fix_mm2(o, profile), -o.bed_area_mm2)
+        # rounded, so mirror-image sides tie and the first in POSES wins on every machine
+        key = (round(to_fix_mm2(o, profile), 1), -round(o.bed_area_mm2, 1))
         if best is None or key < best[0]:
             best = (key, side, o.bed_area_mm2)
     if best is None or best[0][0] > TURN_GAIN * now_mm2:
