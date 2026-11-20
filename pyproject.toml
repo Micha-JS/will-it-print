@@ -1,6 +1,6 @@
 [project]
 name = "will-it-print"
-version = "0.1.0.dev0"
+version = "0.2.0.dev0"
 description = "Will it print? FDM lint: check STL meshes before you slice — watertight, walls, overhangs."
 readme = "README.md"
 license = "MIT"

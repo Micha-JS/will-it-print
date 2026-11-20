@@ -87,14 +87,22 @@ class WallResult:
 def refine(tris: np.ndarray, max_edge: float) -> np.ndarray:
     """Split triangles at the midpoint of their longest edge until no edge exceeds
     ``max_edge``. The surface and the winding are unchanged."""
-    done, cur = [], tris
+    return refine_tracked(tris, max_edge)[0]
+
+
+def refine_tracked(tris: np.ndarray, max_edge: float) -> tuple[np.ndarray, np.ndarray]:
+    """``refine``, plus for every small triangle the index of the input triangle it came
+    from."""
+    done, parents = [], []
+    cur, par = tris, np.arange(len(tris))
     while len(cur):
         e = np.stack([np.linalg.norm(cur[:, 1] - cur[:, 0], axis=1),
                       np.linalg.norm(cur[:, 2] - cur[:, 1], axis=1),
                       np.linalg.norm(cur[:, 0] - cur[:, 2], axis=1)], axis=1)
         long = e.max(axis=1) > max_edge
         done.append(cur[~long])
-        cur, k = cur[long], e[long].argmax(axis=1)
+        parents.append(par[~long])
+        cur, par, k = cur[long], par[long], e[long].argmax(axis=1)
         if not len(cur):
             break
         order = np.stack([k, (k + 1) % 3, (k + 2) % 3], axis=1)
@@ -102,7 +110,10 @@ def refine(tris: np.ndarray, max_edge: float) -> np.ndarray:
         m = 0.5 * (r[:, 0] + r[:, 1])
         cur = np.concatenate([np.stack([r[:, 0], m, r[:, 2]], axis=1),
                               np.stack([m, r[:, 1], r[:, 2]], axis=1)])
-    return np.concatenate(done) if done else tris[:0]
+        par = np.concatenate([par, par])
+    if not done:
+        return tris[:0], np.zeros(0, dtype=int)
+    return np.concatenate(done), np.concatenate(parents)
 
 
 def _dot(u: np.ndarray, v: np.ndarray) -> np.ndarray:

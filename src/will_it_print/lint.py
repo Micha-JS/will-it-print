@@ -44,7 +44,8 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True,
     lo, hi = mesh.bounds
     size = [float(x) for x in hi - lo]
     man = check_manifold(mesh)
-    ovh = check_overhang(mesh, profile.max_overhang_deg)
+    ovh = check_overhang(mesh, profile.max_overhang_deg, bridge_max_mm=profile.bridge_max_mm,
+                         resolution=resolution)
     wal = None
     if wall:
         wal = check_wall(mesh, {"wall": {"min": profile.min_wall_mm,
@@ -98,6 +99,20 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True,
         add(Finding(WARNING, "overhang", f"{ovh.steep_area_mm2:.0f} mm² ({share:.1f} % of the "
                     f"down-facing area) steeper than {profile.max_overhang_deg:g}° from vertical,"
                     f" steepest {ovh.steepest_deg:.0f}°: support, a chamfer, or a bridge"))
+
+    # --- bridges (their area is already out of the overhang above)
+    lim = profile.bridge_max_mm
+    long = ovh.long_bridges
+    for b in long[:3]:
+        add(Finding(WARNING, "bridge", f"bridge {b.span_mm:.0f} mm long at ({_fmt3(b.at_mm)}),"
+                    f" over {lim:g} mm: it will sag; add a pillar or an arch, or shorten it"))
+    if len(long) > 3:
+        add(Finding(WARNING, "bridge", f"... and {len(long) - 3} more bridge(s) over {lim:g} mm"))
+    fine = [b for b in ovh.bridges if b.span_mm <= lim]
+    if fine:
+        add(Finding(INFO, "bridge", f"{len(fine)} bridge(s), longest {fine[0].span_mm:.0f} mm,"
+                    f" within {lim:g} mm ({sum(b.area_mm2 for b in fine):.0f} mm²): printed "
+                    "without support, not counted as overhang"))
 
     # --- walls (line widths), skins (layers), edges (information only)
     if wal is not None:

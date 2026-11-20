@@ -5,12 +5,13 @@
     print(report.ok, report.findings)
 """
 from . import profiles
+from .bridge import find_bridges
 from .lint import Finding, Report, lint
 from .manifold import check_manifold
 from .mesh import Mesh, read_stl, write_stl
 from .overhang import check_overhang
 from .wall import check_wall
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.2.0.dev0"
 __all__ = ["Finding", "Mesh", "Report", "check_manifold", "check_overhang", "check_wall",
-           "lint", "profiles", "read_stl", "write_stl"]
+           "find_bridges", "lint", "profiles", "read_stl", "write_stl"]

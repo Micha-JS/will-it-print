@@ -10,6 +10,7 @@ from will_it_print import (
     check_manifold,
     check_overhang,
     check_wall,
+    find_bridges,
     lint,
     profiles,
     read_stl,
@@ -94,6 +95,73 @@ def test_floating_ceiling_is_ninety_degrees():
     top = shapes.box((10, 10, 2), (0, 0, 5)).tris
     r = check_overhang(Mesh(np.concatenate([base, top])), 45.0)
     assert r.steepest_deg == pytest.approx(90.0)
+
+
+# --- bridges ---------------------------------------------------------------------------
+
+def test_prism_closes_a_concave_outline():
+    r = check_manifold(shapes.bridge_block(span=20, depth=10, height=10, pillar=5, deck=3))
+    assert r.watertight and r.shells == 1
+    assert r.volume_mm3 == pytest.approx((30 * 13 - 20 * 10) * 10)
+
+
+@pytest.mark.parametrize("span", [12.0, 20.0, 70.0])
+def test_deck_between_pillars_is_a_bridge_of_its_span(span):
+    b = find_bridges(shapes.bridge_block(span=span, depth=10))
+    assert len(b.bridges) == 1
+    assert b.bridges[0].span_mm == pytest.approx(span)
+    assert b.bridges[0].area_mm2 == pytest.approx(span * 10)
+    assert b.bridges[0].loose_mm2 == pytest.approx(0.0)
+
+
+def test_ledge_held_on_one_side_is_no_bridge():
+    m = shapes.ledge(reach=20, depth=10)
+    assert find_bridges(m).bridges == []
+    r = check_overhang(m, 45.0, bridge_max_mm=58.0)
+    assert r.steep_area_mm2 == pytest.approx(200.0) and r.steepest_deg == pytest.approx(90.0)
+
+
+def test_bridge_is_taken_out_of_the_overhang():
+    m = shapes.bridge_block(span=20, depth=10)
+    raw = check_overhang(m, 45.0)
+    assert raw.steep_area_mm2 == pytest.approx(200.0) and raw.bridges == []
+    r = check_overhang(m, 45.0, bridge_max_mm=58.0)
+    assert r.steep_area_mm2 == pytest.approx(0.0) and r.steepest_deg == 0.0
+    assert r.bridged_area_mm2 == pytest.approx(200.0)
+    assert r.band_area_mm2 == raw.band_area_mm2          # the bands stay raw geometry
+
+
+def test_deck_that_also_sticks_out_bridges_only_between_the_pillars():
+    # pillars at 0-5 and 25-30, the deck runs on to x = 38: 8 mm of ledge past the right one
+    m = shapes.prism([(0, 0), (5, 0), (5, 10), (25, 10), (25, 0), (30, 0), (30, 10),
+                      (38, 10), (38, 13), (0, 13)], 10.0)
+    r = check_overhang(m, 45.0, bridge_max_mm=58.0)
+    assert [b.span_mm for b in r.bridges] == pytest.approx([20.0])
+    assert r.steep_area_mm2 == pytest.approx(80.0)
+
+
+def test_round_ceiling_spans_its_diameter():
+    # an upside-down cup: the inside of its top is a disc held all round by the wall
+    cup = shapes.revolve([(15, 0), (17, 0), (17, 30), (0, 30), (0, 28), (15, 28)], 96)
+    b = find_bridges(cup)
+    assert len(b.bridges) == 1
+    assert b.bridges[0].span_mm == pytest.approx(30.0, abs=0.1)
+
+
+def test_void_ceiling_is_a_bridge():
+    b = find_bridges(shapes.hollow_box((20, 20, 20), 1.0))
+    assert [x.span_mm for x in b.bridges] == pytest.approx([18.0])
+
+
+def test_lint_long_bridge_warns_short_one_informs():
+    prof = profiles.load("p1s-petg")
+    short = lint(shapes.bridge_block(span=20, depth=10), prof, wall=False)
+    assert short.ok
+    assert {(f.severity, f.check) for f in short.findings} >= {("info", "bridge")}
+    assert "overhang" not in {f.check for f in short.findings}
+    long = lint(shapes.bridge_block(span=70, depth=10), prof, wall=False)
+    assert ("warning", "bridge") in {(f.severity, f.check) for f in long.findings}
+    assert "70 mm" in next(f.message for f in long.findings if f.check == "bridge")
 
 
 # --- wall ----------------------------------------------------------------------------

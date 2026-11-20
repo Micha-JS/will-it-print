@@ -62,12 +62,14 @@ if not report.ok:
 | **Wall** | Is there enough to extrude? | Wherever two surfaces face each other across material with nearly parallel faces, their distance — exact on the mesh, not vertex to vertex. Judged in **line widths**. |
 | **Floor / roof** | Enough layers? | The same, for surfaces lying flat. Judged in **layer heights**. |
 | **Edges** | Just a sharp tip? | Knife edges and chamfer tips always run out to zero. They are listed, never failed: the slicer prints them down to one line. |
-| **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed. |
+| **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed and without bridges. |
+| **Bridges** | Can it span the gap? | A flat ceiling counts as a bridge where a straight line through it lands on a wall at **both** ends. Its span is judged against the profile; a ledge held on one side stays an overhang. |
 | **Size and bed** | Does it fit, will it stick? | Bounding box against the build volume; area touching the bed. |
 
 How the wall check tells a wall from a hole, a corner or a chamfer is explained at the top of
 [`wall.py`](src/will_it_print/wall.py); the overhang convention at the top of
-[`overhang.py`](src/will_it_print/overhang.py).
+[`overhang.py`](src/will_it_print/overhang.py); how a bridge is told from a ledge at the top
+of [`bridge.py`](src/will_it_print/bridge.py).
 
 ## Profiles
 
@@ -78,6 +80,7 @@ A profile is a few numbers in a TOML file. Two come built in:
 | min / recommended wall | 0.84 / 1.26 mm | 1.2 / 1.32 mm |
 | min / recommended floor | 0.6 / 0.8 mm | 0.6 / 0.8 mm |
 | max overhang | 45° | 45° |
+| max bridge | 30 mm | 58 mm |
 | build volume | not checked | 256 × 256 × 256 mm |
 
 Copy one from [`src/will_it_print/profiles/`](src/will_it_print/profiles/), change the numbers
@@ -94,8 +97,8 @@ Decorative parts and lids are fine with the defaults.
 
 ## What it does not do (yet)
 
-- **Bridges.** A flat ceiling held at both ends prints fine without support; right now it is
-  counted as a 90° overhang.
+- **Round holes lying flat.** Their top is a curve, not a flat ceiling, so it counts as
+  overhang, even where a small hole would print fine. A teardrop shape avoids the question.
 - **Slicing.** It does not replace your slicer — it tells you what to fix before you open it.
 - **Other formats.** STL only for now (binary and ASCII); 3MF is next.
 

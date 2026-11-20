@@ -38,6 +38,68 @@ def extrude(polygon: list[tuple[float, float]], depth: float) -> Mesh:
     return _outward(np.asarray(tris))
 
 
+def prism(polygon: list[tuple[float, float]], depth: float) -> Mesh:
+    """Any SIMPLE polygon (no self-crossing, convex or not) in the XZ plane, extruded along
+    +Y by ``depth``. The caps are cut into triangles by ear clipping."""
+    p = np.asarray(polygon, dtype=float)
+    n = len(p)
+    xz0 = np.column_stack([p[:, 0], np.zeros(n), p[:, 1]])
+    xz1 = xz0 + [0.0, depth, 0.0]
+    tris = []
+    for i in range(n):
+        j = (i + 1) % n
+        tris += [[xz0[i], xz0[j], xz1[j]], [xz0[i], xz1[j], xz1[i]]]   # side
+    for a, b, c in _ear_clip(p):
+        tris += [[xz0[c], xz0[b], xz0[a]], [xz1[a], xz1[b], xz1[c]]]   # caps
+    return _outward(np.asarray(tris))
+
+
+def _ear_clip(p: np.ndarray) -> list[tuple[int, int, int]]:
+    """Triangles of a simple polygon, each wound like the polygon itself."""
+    signed = 0.5 * float(np.sum(p[:, 0] * np.roll(p[:, 1], -1) - np.roll(p[:, 0], -1) * p[:, 1]))
+    ccw = signed > 0
+    idx = list(range(len(p))) if ccw else list(range(len(p)))[::-1]
+
+    def cross(o, u, v):
+        return (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0])
+
+    out = []
+    while len(idx) > 3:
+        for i in range(len(idx)):
+            a, b, c = idx[i - 1], idx[i], idx[(i + 1) % len(idx)]
+            if cross(p[a], p[b], p[c]) <= 1e-12:              # reflex or straight corner
+                continue
+            inside = any(cross(p[a], p[b], p[q]) >= 0 and cross(p[b], p[c], p[q]) >= 0
+                         and cross(p[c], p[a], p[q]) >= 0
+                         for q in idx if q not in (a, b, c))
+            if inside:
+                continue
+            out.append((a, b, c))
+            idx.pop(i)
+            break
+        else:
+            raise ValueError("not a simple polygon")
+    out.append(tuple(idx))
+    return out if ccw else [(c, b, a) for a, b, c in out]
+
+
+def bridge_block(span: float = 20.0, depth: float = 10.0, height: float = 10.0,
+                 pillar: float = 5.0, deck: float = 3.0) -> Mesh:
+    """Two pillars ``span`` apart carrying a flat deck: the underside of the deck is a
+    bridge held on both long sides, free at the two open ends."""
+    w = 2 * pillar + span
+    return prism([(0, 0), (pillar, 0), (pillar, height), (pillar + span, height),
+                  (pillar + span, 0), (w, 0), (w, height + deck), (0, height + deck)], depth)
+
+
+def ledge(reach: float = 20.0, depth: float = 10.0, height: float = 10.0,
+          post: float = 5.0, deck: float = 3.0) -> Mesh:
+    """A post with a deck sticking out ``reach`` to one side: its underside is held on one
+    side only, so it is an overhang, not a bridge."""
+    return prism([(0, 0), (post, 0), (post, height), (post + reach, height),
+                  (post + reach, height + deck), (0, height + deck)], depth)
+
+
 def box(size=(10.0, 10.0, 10.0), origin=(0.0, 0.0, 0.0)) -> Mesh:
     sx, sy, sz = size
     return Mesh(extrude([(0, 0), (sx, 0), (sx, sz), (0, sz)], sy).tris + np.asarray(origin))

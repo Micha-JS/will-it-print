@@ -10,5 +10,5 @@ layer_height_mm = 0.2
 min_skin_mm = 0.6            # floors, roofs, ledges: below this error (3 layers)
 recommended_skin_mm = 0.8    # below this warning (4 layers)
 max_overhang_deg = 45.0
-bridge_max_mm = 30.0        # not checked in v0.1
+bridge_max_mm = 30.0        # longest flat ceiling held at both ends
 build_volume_mm = []        # unknown: not checked

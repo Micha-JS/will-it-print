@@ -19,7 +19,7 @@ def heatmaps(mesh: Mesh, report: Report, path: str, *, elev: float = -25.0,
                          "pip install 'will-it-print[plot]'") from e
 
     prof, ovh, wal = report.profile, report.overhang, report.wall
-    panels = [("overhang", mesh.tris, _overhang_colors(ovh.angle_deg, prof.max_overhang_deg))]
+    panels = [("overhang", mesh.tris, _overhang_colors(ovh, prof.max_overhang_deg))]
     if wal is not None and wal.sample_tris is not None:
         panels.append(("wall", wal.sample_tris, _wall_colors(wal.thickness, wal.kind, prof)))
     fig = plt.figure(figsize=(6 * len(panels), 6), dpi=130)
@@ -45,7 +45,7 @@ def heatmaps(mesh: Mesh, report: Report, path: str, *, elev: float = -25.0,
 def _title(name: str, r: Report) -> str:
     if name == "overhang":
         return (f"overhang: red > {r.profile.max_overhang_deg:g}° from vertical,\n"
-                f"amber within 10° of it")
+                f"amber within 10° of it, blue = bridge, purple = bridge too long")
     p = r.profile
     return (f"thickness: red under the limit (wall {p.min_wall_mm:g} / floor "
             f"{p.min_skin_mm:g} mm),\namber under recommended, blue = sharp edges")
@@ -62,17 +62,23 @@ def _view_dir(elev: float, azim: float) -> np.ndarray:
     return np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
 
 
-_GREY, _AMBER, _RED, _GREEN, _BLUE = (np.array(c) for c in
-                                     ((0.78, 0.78, 0.76), (0.95, 0.65, 0.15),
-                                      (0.85, 0.15, 0.12), (0.45, 0.70, 0.45),
-                                      (0.25, 0.45, 0.85)))
+_GREY, _AMBER, _RED, _GREEN, _BLUE, _PURPLE = (np.array(c) for c in
+                                              ((0.78, 0.78, 0.76), (0.95, 0.65, 0.15),
+                                               (0.85, 0.15, 0.12), (0.45, 0.70, 0.45),
+                                               (0.25, 0.45, 0.85), (0.55, 0.25, 0.70)))
 
 
-def _overhang_colors(angle: np.ndarray, limit: float) -> np.ndarray:
+def _overhang_colors(ovh, limit: float) -> np.ndarray:
+    angle = ovh.angle_deg
     out = np.tile(_GREY, (len(angle), 1))
     a = np.nan_to_num(angle, nan=-1.0)
     out[a > limit - 10.0] = _AMBER
     out[a > limit] = _RED
+    if ovh.bridged is not None and ovh.bridge_max_mm is not None:
+        on = ovh.bridged >= 0.5
+        span = np.nan_to_num(ovh.bridge_span_mm, nan=0.0)
+        out[on] = _BLUE
+        out[on & (span > ovh.bridge_max_mm)] = _PURPLE
     return out
 
 

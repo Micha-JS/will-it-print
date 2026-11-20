@@ -34,6 +34,10 @@ def _print(path: str, r: Report) -> None:
     share = "  ".join(f"{lab} {100 * a / o.down_area_mm2:.1f}%" if o.down_area_mm2 else f"{lab} -"
                       for lab, a in zip(labels, o.band_area_mm2))
     print(f"  overhang    {share}  (bed {o.bed_area_mm2:.0f} mm²)")
+    if o.bridges:
+        print(f"  bridges     {len(o.bridges)}, longest {o.bridges[0].span_mm:.1f} mm "
+              f"(limit {o.bridge_max_mm:g} mm), {o.bridged_area_mm2:.0f} mm² taken out of the "
+              "overhang")
     if w is not None:
         def _mm(v):
             return f"> {w.max_mm:.1f} mm" if v is None else f"{v:.2f} mm"
@@ -53,7 +57,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="built-in profile (" + ", ".join(profiles.available())
                     + ") or a .toml file; default generic-fdm-0.4")
     ap.add_argument("--resolution", type=float, default=1.0,
-                    help="wall check: longest sample edge in mm (smaller = finer, slower)")
+                    help="wall and bridge checks: longest sample edge in mm "
+                         "(smaller = finer, slower)")
     ap.add_argument("--no-wall", action="store_true", help="skip the wall check (fastest)")
     ap.add_argument("--json", action="store_true", help="print JSON instead of text")
     ap.add_argument("--png", metavar="FILE",
