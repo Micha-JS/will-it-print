@@ -451,3 +451,137 @@ def test_no_side_is_suggested_when_none_is_better():
     pot = shapes.pot(wall=0.9, lip=4.0)          # upside down its floor is a 76 mm bridge
     assert lint(pot, prof, wall=False).pose is None
     assert lint(shapes.holed_block(30, 12, 15, 48), prof, wall=False, turn=False).pose is None
+
+
+# --- 3MF ---------------------------------------------------------------------------------
+
+def _tf(rot, move=(0.0, 0.0, 0.0)) -> str:
+    """A 3MF transform string for column-vector rotation ``rot`` and translation ``move``."""
+    m = np.vstack([np.asarray(rot, float).T, move])
+    return " ".join(f"{x:g}" for x in m.ravel())
+
+
+def _bambu_like(path, *, mirror=False):
+    """A 3MF laid out the way Bambu Studio saves one: the root holds a component object,
+    the meshes live in 3D/Objects/, in microns; one part is a modifier."""
+    import zipfile
+
+    from will_it_print.mesh import weld
+    from will_it_print.threemf import CONTENT_TYPES, CORE, PROD, rels
+
+    def mesh_object(oid, mesh):
+        v, f = weld(mesh)
+        vx = "".join(f'<vertex x="{x * 1000:g}" y="{y * 1000:g}" z="{z * 1000:g}"/>'
+                     for x, y, z in v)
+        tx = "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in f)
+        return (f'<object id="{oid}" type="model"><mesh><vertices>{vx}</vertices>'
+                f"<triangles>{tx}</triangles></mesh></object>")
+
+    objects = (f'<model unit="micron" xmlns="{CORE}"><resources>'
+               + mesh_object(1, shapes.ledge(reach=15, depth=15, height=12))
+               + mesh_object(3, shapes.box((5, 5, 5)))
+               + "</resources></model>")
+    turn_x = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]          # lay the ledge on its -Y side
+    item = np.diag([-1.0, 1, 1]) if mirror else np.eye(3)
+    root = (f'<model unit="millimeter" xmlns="{CORE}" xmlns:p="{PROD}"><resources>'
+            f'<object id="2" type="model"><components>'
+            f'<component p:path="/3D/Objects/object_1.model" objectid="1" '
+            f'transform="{_tf(turn_x, (0, 0, 15))}"/>'
+            f'<component p:path="/3D/Objects/object_1.model" objectid="3" '
+            f'transform="{_tf(np.eye(3))}"/>'
+            f'</components></object></resources>'
+            f'<build><item objectid="2" transform="{_tf(item, (128, 128, 0))}"/></build>'
+            f"</model>")
+    config = ('<config><object id="2"><metadata key="name" value="Ledge"/>'
+              '<part id="1" subtype="normal_part"/><part id="3" subtype="modifier_part"/>'
+              "</object></config>")
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", CONTENT_TYPES)
+        z.writestr("_rels/.rels", rels("/3D/3dmodel.model"))
+        z.writestr("3D/3dmodel.model", root)
+        z.writestr("3D/Objects/object_1.model", objects)
+        z.writestr("Metadata/model_settings.config", config)
+
+
+def test_3mf_roundtrip_keeps_every_part(tmp_path):
+    from will_it_print import read_3mf, write_3mf
+    parts = [("pot", shapes.pot()), ("tube", shapes.tube())]
+    write_3mf(parts, tmp_path / "plate.3mf")
+    back = read_3mf(tmp_path / "plate.3mf")
+    assert [n for n, _ in back] == ["pot", "tube"]
+    for (_, a), (_, b) in zip(parts, back):
+        assert len(b) == len(a) and check_manifold(b).watertight
+        assert check_manifold(b).volume_mm3 == pytest.approx(check_manifold(a).volume_mm3,
+                                                             rel=1e-5)
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_bambu_3mf_is_read_as_placed_without_its_modifier(tmp_path, mirror):
+    from will_it_print import read_parts
+    _bambu_like(tmp_path / "b.3mf", mirror=mirror)
+    [(name, m)] = read_parts(tmp_path / "b.3mf")
+    ledge = shapes.ledge(reach=15, depth=15, height=12)
+    assert name == "Ledge"
+    man = check_manifold(m)
+    assert man.watertight and man.shells == 1               # the modifier box is left out
+    assert man.volume_mm3 == pytest.approx(check_manifold(ledge).volume_mm3, rel=1e-5)
+    # microns came in as mm, and the part lies on its side: 15 deep in Z now
+    assert (m.bounds[1] - m.bounds[0])[2] == pytest.approx(15.0, abs=1e-4)
+    # lying on its side the L shape has nothing hanging out
+    r = lint(m, profiles.load("p1s-petg"), wall=False)
+    assert r.ok and not [f for f in r.findings if f.check == "overhang"]
+
+
+def test_3mf_units_and_bad_files(tmp_path):
+    import zipfile
+
+    from will_it_print import read_3mf
+    from will_it_print.threemf import CONTENT_TYPES, CORE, rels
+    model = (f'<model unit="inch" xmlns="{CORE}"><resources><object id="1"><mesh><vertices>'
+             '<vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/>'
+             '<vertex x="0" y="0" z="1"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/>'
+             '<triangle v1="0" v2="1" v3="3"/><triangle v1="0" v2="3" v3="2"/>'
+             '<triangle v1="1" v2="2" v3="3"/></triangles></mesh></object></resources>'
+             '<build><item objectid="1"/><item objectid="1" printable="0"/></build></model>')
+    with zipfile.ZipFile(tmp_path / "inch.3mf", "w") as z:
+        z.writestr("[Content_Types].xml", CONTENT_TYPES)
+        z.writestr("_rels/.rels", rels("/3D/3dmodel.model"))
+        z.writestr("3D/3dmodel.model", model)
+    [(_, m)] = read_3mf(tmp_path / "inch.3mf")
+    assert m.bounds[1] == pytest.approx([25.4, 25.4, 25.4])
+    assert check_manifold(m).volume_mm3 == pytest.approx(25.4 ** 3 / 6)
+    with zipfile.ZipFile(tmp_path / "empty.3mf", "w") as z:
+        z.writestr("readme.txt", "nothing here")
+    with pytest.raises(ValueError):
+        read_3mf(tmp_path / "empty.3mf")
+
+
+def test_cli_checks_a_3mf_part_by_part(tmp_path, capsys):
+    from will_it_print import write_3mf
+    from will_it_print.cli import main
+    write_3mf([("good", shapes.tube(r_out=10, wall=2.0)),
+               ("thin", shapes.hollow_box((20, 20, 20), 0.8))], tmp_path / "plate.3mf")
+    code = main([str(tmp_path / "plate.3mf"), "--profile", "p1s-petg", "--no-turn"])
+    text = capsys.readouterr().out
+    assert code == 1 and "› good" in text and "› thin" in text
+    assert main([str(tmp_path / "nothing.3mf")]) == 2
+
+
+def test_a_3mf_saved_by_bambu_studio(tmp_path):
+    # tests/data/bambu_plate.3mf: the thin demo pot and a ledge, oriented and arranged by
+    # Bambu Studio 2.8 (the ledge turned over by its auto-orient), then stripped of
+    # thumbnails and printer settings
+    from pathlib import Path
+
+    from will_it_print import read_parts
+    parts = dict(read_parts(Path(__file__).parent / "data" / "bambu_plate.3mf"))
+    assert set(parts) == {"demo_pot_thin.stl", "ledge.stl"}
+    pot = parts["demo_pot_thin.stl"]
+    prof = profiles.load("p1s-petg")
+    r = lint(pot, prof, resolution=1.0)
+    stl = lint(shapes.pot(wall=0.9, lip=4.0), prof, resolution=1.0)
+    assert check_manifold(pot).volume_mm3 == pytest.approx(stl.manifold.volume_mm3, rel=1e-4)
+    assert r.wall.min_wall_mm == pytest.approx(stl.wall.min_wall_mm, abs=0.02)
+    assert [i.area_mm2 for i in r.overhang.islands] == pytest.approx(
+        [i.area_mm2 for i in stl.overhang.islands], rel=0.01)
+    assert lint(parts["ledge.stl"], prof, wall=False).ok

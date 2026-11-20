@@ -1,6 +1,7 @@
 """will-it-print command line.
 
     will-it-print part.stl                       # check against the default profile
+    will-it-print plate.3mf                      # a slicer project: every part as placed
     will-it-print part.stl --profile p1s-petg    # a built-in profile, or a .toml of your own
     will-it-print part.stl --json                # machine-readable
     will-it-print part.stl --png part.png        # report card (needs will-it-print[plot])
@@ -12,11 +13,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 from . import __version__, profiles
 from .lint import ERROR, WARNING, Report, lint
-from .mesh import read_stl
+from .mesh import read_parts
 
 _MARK = {ERROR: "✗", WARNING: "!", "info": "·"}
 
@@ -54,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="will-it-print", description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog="\n".join(__doc__.splitlines()[1:]))
-    ap.add_argument("files", nargs="+", help="STL file(s)")
+    ap.add_argument("files", nargs="+", help="STL or 3MF file(s); a 3MF is checked part by part")
     ap.add_argument("--profile", default="generic-fdm-0.4",
                     help="built-in profile (" + ", ".join(profiles.available())
                     + ") or a .toml file; default generic-fdm-0.4")
@@ -66,7 +69,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="don't try the part on its other sides")
     ap.add_argument("--json", action="store_true", help="print JSON instead of text")
     ap.add_argument("--png", metavar="FILE",
-                    help="draw a report card: the problems circled on the part (single input)")
+                    help="draw a report card: the problems circled on the part (single input; "
+                         "a 3MF with several parts gets one card per part, FILE-1.png ...)")
     ap.add_argument("--version", action="version", version=f"will-it-print {__version__}")
     a = ap.parse_args(argv)
     if a.png and len(a.files) != 1:
@@ -79,21 +83,27 @@ def main(argv: list[str] | None = None) -> int:
     worst, out = 0, []
     for path in a.files:
         try:
-            mesh = read_stl(path)
-        except (ValueError, OSError) as e:
-            print(f"will-it-print: {e}", file=sys.stderr)
+            parts = read_parts(path)
+        except (ValueError, OSError, zipfile.BadZipFile, ET.ParseError) as e:
+            print(f"will-it-print: {path}: {e}", file=sys.stderr)
             return 2
-        r = lint(mesh, prof, wall=not a.no_wall, turn=not a.no_turn, resolution=a.resolution)
-        worst = max(worst, 0 if r.ok else 1)
-        if a.json:
-            out.append({"file": path, **r.to_dict()})
-        else:
-            _print(path, r)
-        if a.png:
-            from .plot import card
-            card(mesh, r, a.png, title=Path(path).name)
-            if not a.json:
-                print(f"  card -> {a.png}")
+        single = len(parts) == 1
+        for k, (name, mesh) in enumerate(parts, start=1):
+            r = lint(mesh, prof, wall=not a.no_wall, turn=not a.no_turn,
+                     resolution=a.resolution)
+            worst = max(worst, 0 if r.ok else 1)
+            label = path if single else f"{path} › {name}"
+            if a.json:
+                out.append({"file": path, "part": name, **r.to_dict()})
+            else:
+                _print(label, r)
+            if a.png:
+                from .plot import card
+                png = a.png if single else str(Path(a.png).with_stem(f"{Path(a.png).stem}-{k}"))
+                card(mesh, r, png, title=Path(path).name if single
+                     else f"{Path(path).name} › {name}")
+                if not a.json:
+                    print(f"  card -> {png}")
     if a.json:
         print(json.dumps(out if len(out) > 1 else out[0], indent=1))
     return worst

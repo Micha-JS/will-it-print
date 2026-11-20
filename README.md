@@ -1,6 +1,6 @@
 # Will it print? 🖨️
 
-**FDM lint for 3D-print meshes.** Point it at an STL and find out — before you slice, before
+**FDM lint for 3D-print meshes.** Point it at an STL or a 3MF and find out — before you slice, before
 you wait four hours, before the print fails — whether the part is watertight, whether its
 walls are thick enough to extrude, and where it hangs out over thin air.
 
@@ -39,6 +39,7 @@ for the report card.
 
 ```bash
 will-it-print part.stl                             # check against a cautious default
+will-it-print plate.3mf                           # a slicer project: each part as placed
 will-it-print part.stl --profile p1s-petg          # a built-in profile ...
 will-it-print part.stl --profile my-printer.toml   # ... or your own
 will-it-print part.stl --png part.png              # draw the report card
@@ -46,18 +47,23 @@ will-it-print *.stl --json                         # for scripts and CI
 will-it-print part.stl --no-turn                   # don't try the other sides
 ```
 
+A **3MF** is checked part by part, each the way it lies on the plate. From Bambu Studio and
+Orca, modifiers, negative volumes and parts switched off are left out (tested with a file
+saved by Bambu Studio 2.8). Other slicers' modifiers are not told apart yet.
+
 It exits with `0` when nothing is wrong, `1` when something is (so it can stop a CI job or an
 export script), and `2` when a file or flag can't be read.
 
 From Python:
 
 ```python
-from will_it_print import read_stl, lint, profiles
+from will_it_print import read_parts, lint, profiles
 
-report = lint(read_stl("part.stl"), profiles.load("p1s-petg"))
-if not report.ok:
-    for f in report.findings:
-        print(f.severity, f.check, f.message)
+for name, mesh in read_parts("plate.3mf"):        # an STL gives one part
+    report = lint(mesh, profiles.load("p1s-petg"))
+    if not report.ok:
+        for f in report.findings:
+            print(name, f.severity, f.check, f.message)
 ```
 
 ## What it checks
@@ -106,7 +112,8 @@ Decorative parts and lids are fine with the defaults.
 ## What it does not do (yet)
 
 - **Slicing.** It does not replace your slicer — it tells you what to fix before you open it.
-- **Other formats.** STL only for now (binary and ASCII); 3MF is next.
+- **Other formats.** STL (binary and ASCII) and 3MF only. From a 3MF it reads the shapes
+  and how they lie on the plate — not colours, materials or the slicer's settings.
 
 ## Develop
 

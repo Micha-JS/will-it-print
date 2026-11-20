@@ -1,6 +1,6 @@
 """Reading meshes into one plain form: a triangle soup of shape (n, 3, 3), float64, mm.
 
-STL is the only format in v0.1, binary and ASCII. The normal stored in an STL is ignored:
+STL here, binary and ASCII (3MF in ``threemf``). The normal stored in an STL is ignored:
 it is unreliable in files found in the wild, and the winding (counter-clockwise seen from
 outside) gives it to us anyway.
 """
@@ -123,3 +123,15 @@ def neighbours(faces: np.ndarray, n_vert: int) -> np.ndarray:
         | (faces[:, 2] == faces[:, 0])
     nb[same] = -1
     return nb
+
+
+def read_parts(path: str | Path) -> list[tuple[str, Mesh]]:
+    """``[(name, mesh), ...]`` from an STL (one part, named after the file) or a 3MF (one
+    per printed object, as placed on the plate)."""
+    p = Path(path)
+    with open(p, "rb") as fh:
+        zipped = fh.read(4) == b"PK\x03\x04"
+    if zipped or p.suffix.lower() == ".3mf":
+        from .threemf import read_3mf
+        return read_3mf(p)
+    return [(p.name, read_stl(p))]
