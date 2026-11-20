@@ -83,6 +83,15 @@ A profile is a few numbers in a TOML file. Two come built in:
 Copy one from [`src/will_it_print/profiles/`](src/will_it_print/profiles/), change the numbers
 to your printer and material, and pass the file with `--profile`.
 
+**What the part is for matters too.** The floor limits above (3 and 4 layers at 0.2 mm) suit
+ordinary parts. Raise them in your copy when:
+
+- **it has to hold water** (pots, trays, containers): 3–4 layers can leave pinholes — try
+  `min_skin_mm = 0.8` and `recommended_skin_mm = 1.2`;
+- **something heavy stands on it**: judge floors like walls, from about 1.2 mm.
+
+Decorative parts and lids are fine with the defaults.
+
 ## What it does not do (yet)
 
 - **Bridges.** A flat ceiling held at both ends prints fine without support; right now it is
