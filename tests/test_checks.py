@@ -122,6 +122,25 @@ def test_ledge_held_on_one_side_is_no_bridge():
     assert r.steep_area_mm2 == pytest.approx(200.0) and r.steepest_deg == pytest.approx(90.0)
 
 
+def test_crossing_strips_find_what_testing_every_edge_finds(monkeypatch):
+    from will_it_print import bridge
+    rng = np.random.default_rng(1)
+    for trial in range(12):
+        n = int(rng.integers(3, 60))
+        ang = np.sort(rng.uniform(0, 2 * np.pi, n))
+        v = np.c_[np.cos(ang), np.sin(ang)] * rng.uniform(5, 40, n)[:, None]
+        p = rng.uniform(-40, 40, (400, 2))
+        if trial % 2:                       # points and corners on shared lines
+            v, p = np.round(v), np.round(p)
+        a, b, held = v, np.roll(v, -1, axis=0), rng.random(n) < 0.7
+        monkeypatch.setattr(bridge, "_DIRECT", 10**12)
+        direct = bridge._crossings(p, a, b, held)
+        monkeypatch.setattr(bridge, "_DIRECT", 0)
+        strips = bridge._crossings(p, a, b, held)
+        assert np.array_equal(np.isinf(direct), np.isinf(strips))
+        assert np.allclose(direct[np.isfinite(direct)], strips[np.isfinite(strips)])
+
+
 def test_bridge_is_taken_out_of_the_overhang():
     m = shapes.bridge_block(span=20, depth=10)
     raw = check_overhang(m, 45.0)

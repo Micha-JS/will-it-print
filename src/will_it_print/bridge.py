@@ -42,6 +42,9 @@ from .wall import refine_tracked
 CEILING_TILT_DEG = 10.0     # a ceiling lies within this of horizontal
 AXES = 8                    # crossing directions tried, every 180° / AXES
 _TIE = 1e-7
+_STRIPS = 256               # strips across each direction in the crossing search
+_STRIP_PAD = 1e-6           # mm an edge's strip range is widened by, for round-off
+_DIRECT = 4_000_000         # points x edges up to which every point tests every edge
 
 
 @dataclass(frozen=True)
@@ -168,25 +171,64 @@ def _crossings(p: np.ndarray, a: np.ndarray, b: np.ndarray, held: np.ndarray) ->
     """For each 2-D point, the shortest line through it in ``AXES`` directions whose two
     ends both land on held rim segments; ``inf`` when none does."""
     best = np.full(len(p), np.inf)
-    e = b - a
-    chunk = max(1, 2_000_000 // max(1, len(a)))
+    if not len(p) or not len(a):
+        return best
     for k in range(AXES):
         th = math.pi * k / AXES
         d = np.array([math.cos(th), math.sin(th)])
-        den = d[0] * e[:, 1] - d[1] * e[:, 0]                       # cross(d, e)
-        live = np.abs(den) > 1e-12
-        for s in range(0, len(p), chunk):
-            q = a[None, :, :] - p[s:s + chunk, None, :]              # (S, E, 2)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                tt = (q[..., 0] * e[:, 1] - q[..., 1] * e[:, 0]) / den
-                uu = (q[..., 0] * d[1] - q[..., 1] * d[0]) / den
-            hit = live & (uu >= -1e-9) & (uu <= 1.0 + 1e-9)
-            fwd = _nearest(np.where(hit & (tt > 1e-9), tt, np.inf), held)
-            back = _nearest(np.where(hit & (tt < -1e-9), -tt, np.inf), held)
-            both = np.isfinite(fwd) & np.isfinite(back)
-            length = np.where(both, fwd + back, np.inf)
-            best[s:s + chunk] = np.minimum(best[s:s + chunk], length)
+        if len(p) * len(a) <= _DIRECT:          # small: strips would cost more than they save
+            best = np.minimum(best, _crossings_along(p, a, b, held, d))
+            continue
+        # A line along d through a point meets only the rim edges whose extent across d
+        # covers the point. Cut that extent into strips and test each point only against
+        # the edges in its own strip: a big ceiling has thousands of points and thousands
+        # of rim edges, and testing all of them against all took an hour on one part.
+        side = np.array([-d[1], d[0]])
+        yp, ya, yb = p @ side, a @ side, b @ side
+        lo_e = np.minimum(ya, yb) - _STRIP_PAD
+        hi_e = np.maximum(ya, yb) + _STRIP_PAD
+        y0 = float(min(yp.min(), lo_e.min()))
+        width = max((float(max(yp.max(), hi_e.max())) - y0) / _STRIPS, 1e-6)
+        strip_p = np.floor((yp - y0) / width).astype(np.int64)
+        first = np.floor((lo_e - y0) / width).astype(np.int64)
+        count = np.floor((hi_e - y0) / width).astype(np.int64) - first + 1
+        edge_of = np.repeat(np.arange(len(a)), count)
+        strip_e = np.repeat(first, count) + (np.arange(len(edge_of))
+                                             - np.repeat(np.cumsum(count) - count, count))
+        order_e = np.argsort(strip_e, kind="stable")
+        strip_e, edge_of = strip_e[order_e], edge_of[order_e]
+        order_p = np.argsort(strip_p, kind="stable")
+        cuts_p = np.flatnonzero(np.diff(strip_p[order_p])) + 1
+        for idx in np.split(order_p, cuts_p):
+            s = strip_p[idx[0]]
+            i0, i1 = np.searchsorted(strip_e, [s, s + 1])
+            if i0 == i1:
+                continue
+            ei = edge_of[i0:i1]
+            best[idx] = np.minimum(best[idx], _crossings_along(p[idx], a[ei], b[ei],
+                                                               held[ei], d))
     return best
+
+
+def _crossings_along(p: np.ndarray, a: np.ndarray, b: np.ndarray, held: np.ndarray,
+                     d: np.ndarray) -> np.ndarray:
+    """``_crossings`` for one direction ``d``, every point against every edge given."""
+    out = np.full(len(p), np.inf)
+    e = b - a
+    den = d[0] * e[:, 1] - d[1] * e[:, 0]                           # cross(d, e)
+    live = np.abs(den) > 1e-12
+    chunk = max(1, 2_000_000 // max(1, len(a)))
+    for s in range(0, len(p), chunk):
+        q = a[None, :, :] - p[s:s + chunk, None, :]                  # (S, E, 2)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tt = (q[..., 0] * e[:, 1] - q[..., 1] * e[:, 0]) / den
+            uu = (q[..., 0] * d[1] - q[..., 1] * d[0]) / den
+        hit = live & (uu >= -1e-9) & (uu <= 1.0 + 1e-9)
+        fwd = _nearest(np.where(hit & (tt > 1e-9), tt, np.inf), held)
+        back = _nearest(np.where(hit & (tt < -1e-9), -tt, np.inf), held)
+        both = np.isfinite(fwd) & np.isfinite(back)
+        out[s:s + chunk] = np.where(both, fwd + back, np.inf)
+    return out
 
 
 def _nearest(dist: np.ndarray, held: np.ndarray) -> np.ndarray:
