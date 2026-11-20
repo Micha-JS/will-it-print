@@ -62,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="wall and bridge checks: longest sample edge in mm "
                          "(smaller = finer, slower)")
     ap.add_argument("--no-wall", action="store_true", help="skip the wall check (fastest)")
+    ap.add_argument("--no-turn", action="store_true",
+                    help="don't try the part on its other sides")
     ap.add_argument("--json", action="store_true", help="print JSON instead of text")
     ap.add_argument("--png", metavar="FILE",
                     help="draw a report card: the problems circled on the part (single input)")
@@ -81,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, OSError) as e:
             print(f"will-it-print: {e}", file=sys.stderr)
             return 2
-        r = lint(mesh, prof, wall=not a.no_wall, resolution=a.resolution)
+        r = lint(mesh, prof, wall=not a.no_wall, turn=not a.no_turn, resolution=a.resolution)
         worst = max(worst, 0 if r.ok else 1)
         if a.json:
             out.append({"file": path, **r.to_dict()})

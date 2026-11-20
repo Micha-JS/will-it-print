@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .lint import ERROR, SHOWN_SPOTS, WARNING, Report, spot_hint
+from .lint import ERROR, SHOWN_SPOTS, WARNING, Report, pose_text, spot_hint
 from .mesh import Mesh
 
 SHOWN_ROWS = 6          # table rows on the card; the rest are counted below it
@@ -161,6 +161,9 @@ def card(mesh: Mesh, r: Report, path: str, *, title: str | None = None,
                  fontsize=10.5, color="0.35")
     if not rows:
         fig.text(x0, y - 0.08, "Nothing to fix.", fontsize=13)
+    if r.pose:
+        fig.text(x0, 0.13, f"Tip: {pose_text(r.pose)}.", fontsize=11, color=_GREEN,
+                 fontweight="bold")
     fig.text(x0, 0.06, "red = must fix  ·  amber = should fix  ·  grey = fine",
              fontsize=9.5, color="0.45")
     fig.savefig(path, facecolor="white")

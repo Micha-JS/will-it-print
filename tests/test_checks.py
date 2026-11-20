@@ -420,3 +420,34 @@ def test_card_has_a_row_for_a_long_bridge_and_a_broken_mesh():
     holed = Mesh(shapes.box().tris[1:])
     rows = problems(holed, lint(holed, prof, wall=False))
     assert any(p.title == "Mesh not clean" and p.points is None for p in rows)
+
+
+# --- another side ------------------------------------------------------------------------
+
+def test_turn_keeps_the_shape_and_sets_it_on_the_bed():
+    from will_it_print.orient import POSES, turn
+    m = shapes.ledge(reach=15, depth=15, height=12)
+    vol = check_manifold(m).volume_mm3
+    for rot in POSES.values():
+        t = turn(m, rot)
+        assert check_manifold(t).volume_mm3 == pytest.approx(vol)
+        assert t.bounds[0][2] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("part, side", [
+    (lambda: shapes.bridge_block(span=70, depth=15, height=12), "upside down"),
+    (lambda: shapes.holed_block(30, 12, 15, 48), "on its -Y side"),
+    (lambda: shapes.rounded_foot(20, 6, 15, 16), "on its -Y side"),
+])
+def test_a_side_without_overhang_is_suggested(part, side):
+    r = lint(part(), profiles.load("p1s-petg"), wall=False)
+    assert r.pose is not None and r.pose["side"] == side and r.pose["to_fix_mm2"] == 0
+    assert any(f.check == "turn" and side in f.message for f in r.findings)
+
+
+def test_no_side_is_suggested_when_none_is_better():
+    prof = profiles.load("p1s-petg")
+    assert lint(shapes.box(), prof, wall=False).pose is None             # nothing to fix
+    pot = shapes.pot(wall=0.9, lip=4.0)          # upside down its floor is a 76 mm bridge
+    assert lint(pot, prof, wall=False).pose is None
+    assert lint(shapes.holed_block(30, 12, 15, 48), prof, wall=False, turn=False).pose is None

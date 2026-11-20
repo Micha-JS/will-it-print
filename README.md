@@ -43,6 +43,7 @@ will-it-print part.stl --profile p1s-petg          # a built-in profile ...
 will-it-print part.stl --profile my-printer.toml   # ... or your own
 will-it-print part.stl --png part.png              # draw the report card
 will-it-print *.stl --json                         # for scripts and CI
+will-it-print part.stl --no-turn                   # don't try the other sides
 ```
 
 It exits with `0` when nothing is wrong, `1` when something is (so it can stop a CI job or an
@@ -69,6 +70,7 @@ if not report.ok:
 | **Edges** | Just a sharp tip? | Knife edges and chamfer tips always run out to zero. They are listed, never failed: the slicer prints them down to one line. |
 | **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed and without bridges. What is too steep is listed **spot by spot**: area, where, steepest angle, and how far it sticks out from where it is held. Each spot is told by its shape — a ledge, a slope, a round hole lying flat, a rounded edge — and gets the fix that suits it; a hole up to Ø 8 mm or a ledge of two lines prints as is and is only mentioned. |
 | **Bridges** | Can it span the gap? | A flat ceiling counts as a bridge where a straight line through it lands on a wall at **both** ends. Its span is judged against the profile; a ledge held on one side stays an overhang. |
+| **Another side** | Would it print better turned? | When overhangs need fixing, the part is tried upside down and on each of its four sides. A side that leaves at most 70 % to fix, still stands on 25 mm² and fits the printer is suggested (an info line, and a tip on the card). |
 | **Size and bed** | Does it fit, will it stick? | Bounding box against the build volume; area touching the bed. |
 
 How the wall check tells a wall from a hole, a corner or a chamfer is explained at the top of

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from . import orient
 from .manifold import ManifoldResult, check_manifold
 from .mesh import Mesh
+from .orient import POSES
 from .overhang import Island, OverhangResult, check_overhang
 from .profiles import Profile
 from .wall import WallResult, check_wall
@@ -28,6 +30,7 @@ class Report:
     overhang: OverhangResult
     wall: WallResult | None
     findings: list[Finding] = field(default_factory=list)
+    pose: dict | None = None     # a side it prints better on, when there is one
 
     @property
     def ok(self) -> bool:
@@ -37,11 +40,13 @@ class Report:
         return {"ok": self.ok, "profile": self.profile.name, "size_mm": self.size_mm,
                 "findings": [f.__dict__ for f in self.findings],
                 "manifold": self.manifold.to_dict(), "overhang": self.overhang.to_dict(),
-                "wall": self.wall.to_dict() if self.wall else None}
+                "wall": self.wall.to_dict() if self.wall else None, "pose": self.pose}
 
 
-def lint(mesh: Mesh, profile: Profile, *, wall: bool = True,
+def lint(mesh: Mesh, profile: Profile, *, wall: bool = True, turn: bool = True,
          resolution: float = 1.0) -> Report:
+    """Every check of ``mesh`` against ``profile``. ``turn`` also tries the part on its
+    other sides when its overhangs need fixing (a few more overhang checks)."""
     lo, hi = mesh.bounds
     size = [float(x) for x in hi - lo]
     man = check_manifold(mesh)
@@ -125,6 +130,12 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True,
                     f" within {lim:g} mm ({sum(b.area_mm2 for b in fine):.0f} mm²): printed "
                     "without support, not counted as overhang"))
 
+    # --- another side to print it on
+    if turn:
+        r.pose = suggest_pose(mesh, profile, to_fix_mm2(ovh, profile), resolution=resolution)
+        if r.pose:
+            add(Finding(INFO, "turn", pose_text(r.pose)))
+
     # --- walls (line widths), skins (layers), edges (information only)
     if wal is not None:
         for kind, lo, rec, what in (
@@ -178,6 +189,56 @@ def spot_hint(i: Island, profile: Profile) -> tuple[str, str]:
                          "or a pillar at its free end to make it a bridge")
     return WARNING, (f"leans out at {i.steepest_deg:.0f}°, {reach:.1f} mm: make it 45° or "
                      "steeper, or a 45° chamfer under it")
+
+
+TURN_GAIN = 0.7      # another side is suggested when it leaves at most this share to fix
+TURN_BED_MM2 = 25.0  # ... and still stands on at least this much
+
+
+def to_fix_mm2(ovh: OverhangResult, profile: Profile) -> float:
+    """Overhang area that needs fixing: spots over the profile's minimum that are more than
+    a hint, plus bridges that are too long."""
+    spots = sum(i.area_mm2 for i in ovh.islands if i.area_mm2 >= profile.min_overhang_mm2
+                and spot_hint(i, profile)[0] != INFO)
+    return float(spots + sum(b.area_mm2 for b in ovh.long_bridges))
+
+
+def suggest_pose(mesh: Mesh, profile: Profile, now_mm2: float, *,
+                 resolution: float = 1.0) -> dict | None:
+    """The side (of ``orient.POSES``) that leaves the least overhang to fix, when it beats
+    the part as it is by ``TURN_GAIN``, stands on ``TURN_BED_MM2`` and fits the build
+    volume. ``None`` when nothing needs fixing or no side does better."""
+    if now_mm2 <= 0:
+        return None
+    best = None
+    for side, rot in POSES.items():
+        if side == "as it is":
+            continue
+        m = orient.turn(mesh, rot)
+        lo, hi = m.bounds
+        if profile.build_volume_mm and any(s > b for s, b in zip(hi - lo,
+                                                                 profile.build_volume_mm)):
+            continue
+        o = check_overhang(m, profile.max_overhang_deg, bridge_max_mm=profile.bridge_max_mm,
+                           resolution=resolution)
+        if o.bed_area_mm2 < TURN_BED_MM2:
+            continue
+        key = (to_fix_mm2(o, profile), -o.bed_area_mm2)
+        if best is None or key < best[0]:
+            best = (key, side, o.bed_area_mm2)
+    if best is None or best[0][0] > TURN_GAIN * now_mm2:
+        return None
+    (score, _), side, bed = best
+    return {"side": side, "to_fix_mm2": score, "now_mm2": now_mm2, "bed_mm2": bed,
+            "rotation": POSES[side].tolist()}
+
+
+def pose_text(pose: dict) -> str:
+    """One line for a suggested side: what is left to fix there, and now."""
+    left = (f"only {pose['to_fix_mm2']:.0f} mm² left to fix" if pose["to_fix_mm2"] > 0
+            else "nothing left to fix")
+    return (f"print it {pose['side']}: {left} (now {pose['now_mm2']:.0f} mm² of overhang "
+            "to fix)")
 
 
 def _fmt3(v) -> str:
