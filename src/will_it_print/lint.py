@@ -13,6 +13,25 @@ from .wall import WallResult, check_wall
 
 ERROR, WARNING, INFO = "error", "warning", "info"
 SHOWN_SPOTS = 5            # overhang spots listed one by one, largest first
+# A thin spot smaller than this (mm² of surface) is only mentioned: about one line width by
+# one mm. Such a speck is where a groove runs out against a wall or a tip that slipped past
+# the edge rule (0.21 mm over 0.1 mm² on a real pot); the slicer leaves it off or fills it.
+SPECK_MM2 = 0.5
+
+
+def thin_severity(wal: WallResult, kind: str, lo: float, rec: float) -> tuple[str, str] | None:
+    """How a thin ``kind`` ("wall" or "skin") is judged: ``(severity, limit name)``, or
+    None when nothing is under ``rec``. Under ``lo`` is an error and under ``rec`` a
+    warning, but only when that much surface is thin; a speck under ``SPECK_MM2`` is info."""
+    mn = wal.min_mm[kind]
+    if mn is None or mn >= rec:
+        return None
+    area = wal.thin_area_mm2[kind]
+    if mn < lo and area.get("min", 0.0) >= SPECK_MM2:
+        return ERROR, "min"
+    if area.get("recommended", 0.0) >= SPECK_MM2:
+        return WARNING, "recommended"
+    return INFO, "min" if mn < lo else "recommended"
 
 
 @dataclass(frozen=True)
@@ -142,16 +161,23 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True, turn: bool = True,
                 ("wall", profile.min_wall_mm, profile.recommended_wall_mm, "wall"),
                 ("skin", profile.min_skin_mm, profile.recommended_skin_mm,
                  "floor / roof / ledge")):
-            mn = wal.min_mm[kind]
-            if mn is None:
+            judged = thin_severity(wal, kind, lo, rec)
+            if judged is None:
                 continue
+            sev, limit = judged
+            mn = wal.min_mm[kind]
             where = f" at ({_fmt3(wal.at_mm[kind])})"
-            if mn < lo:
+            if sev == ERROR:
                 add(Finding(ERROR, kind, f"thinnest {what} {mn:.2f} mm{where}, under {lo:g} mm;"
                             f" {wal.thin_area_mm2[kind]['min']:.1f} mm² of surface is that thin"))
-            elif mn < rec:
+            elif sev == WARNING:
                 add(Finding(WARNING, kind, f"thinnest {what} {mn:.2f} mm{where}, under the "
                             f"recommended {rec:g} mm"))
+            else:
+                area = wal.thin_area_mm2[kind][limit]
+                add(Finding(INFO, kind, f"a speck of {what} {mn:.2f} mm thin{where}, only "
+                            f"{area:.1f} mm²: too small to matter, but worth a look in the "
+                            "slicer preview"))
         edge = wal.thin_area_mm2["edge"].get("line", 0.0)
         if edge > 0:
             add(Finding(INFO, "edge", f"{edge:.1f} mm² of sharp edges and taper tips thinner "

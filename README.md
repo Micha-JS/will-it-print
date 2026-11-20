@@ -71,7 +71,7 @@ for name, mesh in read_parts("plate.3mf"):        # an STL gives one part
 | Check | Question | How |
 |---|---|---|
 | **Watertight** | Will the slicer have to guess? | Every edge shared by exactly two triangles running opposite ways; open edges, internal walls, flipped triangles and inside-out meshes are errors. |
-| **Wall** | Is there enough to extrude? | Wherever two surfaces face each other across material with nearly parallel faces, their distance — exact on the mesh, not vertex to vertex. Judged in **line widths**. |
+| **Wall** | Is there enough to extrude? | Wherever two surfaces face each other across material with nearly parallel faces, their distance — exact on the mesh, not vertex to vertex. Judged in **line widths**. A speck under 0.5 mm² (where a groove runs out against a wall, say) is only mentioned. |
 | **Floor / roof** | Enough layers? | The same, for surfaces lying flat. Judged in **layer heights**. |
 | **Edges** | Just a sharp tip? | Knife edges and chamfer tips always run out to zero. They are listed, never failed: the slicer prints them down to one line. |
 | **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed and without bridges. What is too steep is listed **spot by spot**: area, where, steepest angle, and how far it sticks out from where it is held. Each spot is told by its shape — a ledge, a slope, a round hole lying flat, a rounded edge — and gets the fix that suits it; a hole up to Ø 8 mm or a ledge of two lines prints as is and is only mentioned. |

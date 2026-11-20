@@ -17,7 +17,7 @@ from will_it_print import (
     shapes,
     write_stl,
 )
-from will_it_print.lint import spot_hint
+from will_it_print.lint import spot_hint, thin_severity
 from will_it_print.mesh import Mesh
 from will_it_print.wall import closest_points, refine
 
@@ -604,3 +604,18 @@ def test_a_3mf_saved_by_bambu_studio(tmp_path):
     assert [i.area_mm2 for i in r.overhang.islands] == pytest.approx(
         [i.area_mm2 for i in stl.overhang.islands], rel=0.01)
     assert lint(parts["ledge.stl"], prof, wall=False).ok
+
+
+@pytest.mark.parametrize("mn, under_min, under_rec, expected", [
+    (0.21, 0.1, 0.1, ("info", "min")),              # a speck: only mentioned
+    (0.59, 1.0, 1.0, ("error", "min")),             # a real thin lip
+    (0.21, 0.1, 3.0, ("warning", "recommended")),   # a speck in a wall that is just thin
+    (1.25, 0.0, 0.2, ("info", "recommended")),
+    (1.25, 0.0, 2.0, ("warning", "recommended")),
+    (1.5, 0.0, 0.0, None),
+])
+def test_a_thin_speck_is_only_mentioned(mn, under_min, under_rec, expected):
+    from types import SimpleNamespace
+    wal = SimpleNamespace(min_mm={"wall": mn},
+                          thin_area_mm2={"wall": {"min": under_min, "recommended": under_rec}})
+    assert thin_severity(wal, "wall", 1.2, 1.32) == expected

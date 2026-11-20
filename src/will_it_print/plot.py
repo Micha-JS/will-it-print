@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .lint import ERROR, SHOWN_SPOTS, WARNING, Report, pose_text, spot_hint
+from .lint import ERROR, SHOWN_SPOTS, WARNING, Report, pose_text, spot_hint, thin_severity
 from .mesh import Mesh
 
 SHOWN_ROWS = 6          # table rows on the card; the rest are counted below it
@@ -58,17 +58,16 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
     if wal is not None and wal.sample_tris is not None:
         t = np.nan_to_num(wal.thickness, nan=np.inf)
         scen = wal.sample_tris.mean(axis=1)
-        for code, title, lo, rec in ((0, "Wall too thin", prof.min_wall_mm,
-                                      prof.recommended_wall_mm),
-                                     (1, "Floor / roof too thin", prof.min_skin_mm,
-                                      prof.recommended_skin_mm)):
-            mine = wal.kind == code
-            if (mine & (t < lo)).any():
-                sev, lim, word, bad = ERROR, lo, "min", mine & (t < lo)
-            elif (mine & (t < rec)).any():
-                sev, lim, word, bad = WARNING, rec, "recommended", mine & (t < rec)
-            else:
+        for code, name, title, lo, rec in (
+                (0, "wall", "Wall too thin", prof.min_wall_mm, prof.recommended_wall_mm),
+                (1, "skin", "Floor / roof too thin", prof.min_skin_mm,
+                 prof.recommended_skin_mm)):
+            judged = thin_severity(wal, name, lo, rec)
+            if judged is None or judged[0] not in _SEV:
                 continue
+            sev, word = judged
+            lim = lo if word == "min" else rec
+            bad = (wal.kind == code) & (t < lim)
             tmin = float(t[bad].min())
             rows.append(Problem(sev, title, f"{tmin:.2f} mm", f"{word} {lim:g} mm",
                                 f"make it {lim:g} mm or thicker", samples=bad,
