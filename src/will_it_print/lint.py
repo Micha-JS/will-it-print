@@ -11,7 +11,7 @@ from .overhang import Island, OverhangResult, check_overhang
 from .profiles import Limits, Profile
 from .slender import Column, Plate, find_columns, find_plates
 from .slicer import SliceResult
-from .wall import WallResult, check_wall
+from .wall import LIMIT_TOL_MM, WallResult, check_wall
 
 ERROR, WARNING, INFO = "error", "warning", "info"
 SHOWN_SPOTS = 5            # overhang spots listed one by one, largest first
@@ -24,16 +24,18 @@ SPECK_MM2 = 0.5
 def thin_severity(wal: WallResult, kind: str, lo: float, rec: float) -> tuple[str, str] | None:
     """How a thin ``kind`` ("wall" or "skin") is judged: ``(severity, limit name)``, or
     None when nothing is under ``rec``. Under ``lo`` is an error and under ``rec`` a
-    warning, but only when that much surface is thin; a speck under ``SPECK_MM2`` is info."""
+    warning, but only when that much surface is thin; a speck under ``SPECK_MM2`` is info.
+    Within ``LIMIT_TOL_MM`` under a limit counts as meeting it (facets of a round wall)."""
     mn = wal.min_mm[kind]
-    if mn is None or mn >= rec:
+    if mn is None or mn >= rec - LIMIT_TOL_MM:
         return None
+    under_lo = mn < lo - LIMIT_TOL_MM
     area = wal.thin_area_mm2[kind]
-    if mn < lo and area.get("min", 0.0) >= SPECK_MM2:
+    if under_lo and area.get("min", 0.0) >= SPECK_MM2:
         return ERROR, "min"
     if area.get("recommended", 0.0) >= SPECK_MM2:
         return WARNING, "recommended"
-    return INFO, "min" if mn < lo else "recommended"
+    return INFO, "min" if under_lo else "recommended"
 
 
 # The report is sorted into groups, one question each, in this order.
@@ -302,9 +304,9 @@ def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
 def lines_held(t: float, profile: Profile) -> int:
     """How many wall lines a wall ``t`` mm thick holds: 0 under the narrowest line,
     else as many as fit with each line squeezed to ``line_squeeze`` of its width."""
-    if t < profile.min_line_mm:
+    if t < profile.min_line_mm - LIMIT_TOL_MM:
         return 0
-    return max(1, int(t / (profile.line_width_mm * profile.line_squeeze) + 1e-9))
+    return max(1, int((t + LIMIT_TOL_MM) / (profile.line_width_mm * profile.line_squeeze)))
 
 
 def held_shares(wal: WallResult, kind: str, need: int) -> list[tuple[int, float]]:
@@ -319,7 +321,7 @@ def held_shares(wal: WallResult, kind: str, need: int) -> list[tuple[int, float]
 
 def layers_held(t: float, profile: Profile) -> int:
     """How many whole layers fit in a floor ``t`` mm thick."""
-    return int(t / profile.layer_height_mm + 1e-6)
+    return int((t + LIMIT_TOL_MM) / profile.layer_height_mm)
 
 
 SHORT_LINES = 2.0     # a spot sticking out no more than this many lines prints as is

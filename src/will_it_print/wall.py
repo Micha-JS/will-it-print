@@ -57,6 +57,12 @@ THROUGH = 0.5               # cos 60°
 # nearly parallel faces. Measured on a pot (2026-11-20): a mouth lip and a foot chamfer,
 # both ~23°, read 0.3 mm 0.5-1 mm from their tips — past any fixed distance from the edge.
 TAPER_DEG = 15.0
+# A wall drawn exactly at a limit must meet it. A round wall in an STL is a polygon, so
+# its measured thickness comes out a hair under the drawn one: the 1.32 mm test cup
+# (3 lines) measured 1.318 and was warned as "1.32 mm, under the 1.32 mm" (2026-11-21).
+# A thickness this close under a limit counts as meeting it. 0.01 mm is far under what
+# a 0.4 mm nozzle can resolve, so no wall that really is too thin slips through.
+LIMIT_TOL_MM = 0.01
 
 
 KINDS = ("wall", "skin", "edge")
@@ -230,7 +236,7 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
         else:
             mins[name], ats[name] = None, None
         tk = np.nan_to_num(thick, nan=np.inf)
-        areas[name] = {lim_name: float(area[(kind == k) & (tk < lim)].sum())
+        areas[name] = {lim_name: float(area[(kind == k) & (tk < lim - LIMIT_TOL_MM)].sum())
                        for lim_name, lim in limits.get(name, {}).items()}
         totals[name] = float(area[kind == k].sum())
     return WallResult(min_mm=mins, at_mm=ats, thin_area_mm2=areas, max_mm=max_mm,
