@@ -57,6 +57,8 @@ class Profile:
     min_overhang_mm2: float = 2.0     # smaller overhang spots are listed, not warned
     min_line_mm: float = 0.30         # narrowest line the slicer lays: under it, nothing
     line_squeeze: float = 0.9         # a line can be laid this much narrower and still hold
+    slender_ratio: float = 10.0       # free height : thickness of a pillar or fin (proposal)
+    sag_ratio: float = 50.0           # span : thickness of a plate under load (proposal)
     default_use: str = "decor"
     uses: dict[str, Use] = field(default_factory=dict)
 

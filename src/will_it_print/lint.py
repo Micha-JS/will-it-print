@@ -9,6 +9,7 @@ from .mesh import Mesh
 from .orient import POSES
 from .overhang import Island, OverhangResult, check_overhang
 from .profiles import Limits, Profile
+from .slender import Column, Plate, find_columns, find_plates
 from .wall import WallResult, check_wall
 
 ERROR, WARNING, INFO = "error", "warning", "info"
@@ -46,7 +47,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
 )
 CHECK_GROUP = {"manifold": "closed", "wall": "walls", "skin": "floors", "edge": "details",
                "overhang": "overhang", "bridge": "overhang", "turn": "overhang",
-               "size": "plate", "bed": "plate", "slice": "slicer"}
+               "size": "plate", "bed": "plate", "slice": "slicer", "slender": "walls",
+               "sag": "floors"}
 OK, SKIPPED = "ok", "skipped"
 
 
@@ -71,6 +73,8 @@ class Report:
     findings: list[Finding] = field(default_factory=list)
     pose: dict | None = None     # a side it prints better on, when there is one
     limits: Limits | None = None  # the wall and floor limits for the part's uses
+    columns: list[Column] = field(default_factory=list)   # most slender first
+    plates: list[Plate] = field(default_factory=list)     # (only looked for under load)
 
     @property
     def ok(self) -> bool:
@@ -104,7 +108,9 @@ class Report:
                 "findings": [f.__dict__ for f in self.findings],
                 "manifold": self.manifold.to_dict(), "overhang": self.overhang.to_dict(),
                 "wall": self.wall.to_dict() if self.wall else None, "pose": self.pose,
-                "limits": self.limits.__dict__ if self.limits else None}
+                "limits": self.limits.__dict__ if self.limits else None,
+                "columns": [c.to_dict() for c in self.columns],
+                "plates": [p.to_dict() for p in self.plates]}
 
 
 def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
@@ -135,6 +141,13 @@ def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
                          resolution=resolution, edge_pad=profile.line_width_mm)
     r = Report(profile=profile, size_mm=size, manifold=man, overhang=ovh, wall=wal,
                limits=lims)
+    if wal is not None:
+        r.columns = [c for c in find_columns(mesh, min_thickness=profile.min_line_mm)
+                     if c.ratio > profile.slender_ratio]
+        if "load" in lims.uses:
+            r.plates = [p for p in find_plates(wal.sample_tris, wal.thickness, wal.kind,
+                                               float(lo[2]), resolution=resolution)
+                        if p.ratio > profile.sag_ratio]
     add = r.findings.append
 
     # --- watertightness
@@ -254,6 +267,21 @@ def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
                 add(Finding(INFO, kind, f"a speck of {what} {mn:.2f} mm thin{where}, only "
                             f"{area:.1f} mm²: too small to matter, but worth a look in the "
                             "slicer preview"))
+        load = "load" in lims.uses
+        for c in r.columns[:SHOWN_SPOTS]:
+            add(Finding(WARNING, "slender", f"a pillar or fin {c.thickness_mm:.1f} mm thick "
+                        f"stands {c.height_mm:.0f} mm free at ({_fmt3(c.at_mm)}): "
+                        f"{c.ratio:.0f} : 1, over {profile.slender_ratio:g} : 1: it may wobble "
+                        "under the nozzle" + (" and buckle under load" if load else "")
+                        + "; make it thicker or shorter, or brace it"))
+        if len(r.columns) > SHOWN_SPOTS:
+            add(Finding(WARNING, "slender", f"... and {len(r.columns) - SHOWN_SPOTS} more "
+                        "slender pillar(s) or fin(s)"))
+        for p in r.plates[:SHOWN_SPOTS]:
+            add(Finding(WARNING, "sag", f"a plate {p.thickness_mm:.1f} mm thick spans "
+                        f"{p.span_mm:.0f} mm at ({_fmt3(p.at_mm)}): {p.ratio:.0f} : 1, over "
+                        f"{profile.sag_ratio:g} : 1: under load it may sag; make it thicker "
+                        "or put a rib under it"))
         edge = wal.thin_area_mm2["edge"].get("line", 0.0)
         if edge > 0:
             add(Finding(INFO, "edge", f"{edge:.1f} mm² of sharp edges and taper tips thinner "

@@ -679,3 +679,28 @@ def test_lines_and_layers_held():
     assert [n for n, _ in shares] == [0, 1, 2, 3]
     assert sum(a for _, a in shares) == pytest.approx(r.wall.area_mm2["wall"])
     assert max(shares, key=lambda s: s[1])[0] == 2         # the tube: 2 lines nearly all over
+
+
+def test_a_slender_pin_is_found_and_a_pot_is_not():
+    from will_it_print.slender import find_columns
+    pin = Mesh(np.concatenate([shapes.box((20, 20, 10)).tris,
+                               shapes.box((1.2, 1.2, 15), (9, 9, 10)).tris]))
+    c = find_columns(pin)[0]
+    assert c.height_mm == pytest.approx(15, abs=0.6) and c.thickness_mm == pytest.approx(1.2)
+    fin = shapes.box((10, 1, 20))
+    assert find_columns(fin)[0].ratio == pytest.approx(20, abs=1)
+    assert find_columns(shapes.pot(wall=0.9))[0].ratio < 2          # a ring is stiff
+    prof = profiles.load("p1s-petg")
+    r = lint(pin, prof)
+    assert [f.severity for f in r.findings if f.check == "slender"] == ["warning"]
+    assert {g["key"]: g["status"] for g in r.groups()}["walls"] == "warning"
+
+
+def test_a_wide_thin_plate_sags_only_under_load():
+    posts = [shapes.box((2, 2, 20), (x, y, 0)).tris for x in (0, 58) for y in (0, 58)]
+    table = Mesh(np.concatenate(posts + [shapes.box((60, 60, 0.6), (0, 0, 20)).tris]))
+    prof = profiles.load("p1s-petg")
+    assert not lint(table, prof, turn=False).plates
+    r = lint(table, prof, uses="load", turn=False)
+    assert r.plates and r.plates[0].span_mm == pytest.approx(67.7, abs=3)
+    assert "sag" in {f.check for f in r.findings}

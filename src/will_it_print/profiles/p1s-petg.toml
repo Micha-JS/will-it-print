@@ -17,6 +17,10 @@ build_volume_mm = [256.0, 256.0, 256.0]
 min_line_mm = 0.30          # Bambu wiki: a line may be 0.75-1.5 x the nozzle; narrower: nothing
 line_squeeze = 0.9          # a wall a tenth under its lines still holds them (narrower lines)
 default_use = "decor"
+slender_ratio = 10.0        # a pillar or fin taller than this many times its thickness wobbles
+                            # (a proposal, no measured value yet)
+sag_ratio = 50.0            # with --use load: a plate spanning more than this many times its
+                            # thickness sags (a proposal)
 
 # What the part is for. Walls in LINES of line_width_mm, floors in LAYERS of layer_height_mm.
 # --use picks one or more; the strictest wins.

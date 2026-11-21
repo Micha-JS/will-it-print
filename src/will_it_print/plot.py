@@ -107,6 +107,17 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
         mask = ovh.island == k
         rows.append(Problem(sev, title, measured, limit, fix, tris=mask, points=cen[mask]))
 
+    for c in r.columns[:SHOWN_SPOTS]:
+        rows.append(Problem(WARNING, "Too slender", f"{c.ratio:.0f} : 1",
+                            f"max {prof.slender_ratio:g} : 1",
+                            f"{c.height_mm:.0f} mm tall, {c.thickness_mm:.1f} mm thick: "
+                            "thicker, shorter or braced", points=np.array([c.at_mm])))
+    for pl in r.plates[:SHOWN_SPOTS]:
+        rows.append(Problem(WARNING, "Plate may sag", f"{pl.ratio:.0f} : 1",
+                            f"max {prof.sag_ratio:g} : 1",
+                            f"{pl.span_mm:.0f} mm span, {pl.thickness_mm:.1f} mm thick: "
+                            "thicker, or a rib under it", points=np.array([pl.at_mm])))
+
     if ovh.long_bridges:
         long = np.nan_to_num(ovh.bridge_span_mm, nan=0.0) > prof.bridge_max_mm
         for b in ovh.long_bridges[:3]:
