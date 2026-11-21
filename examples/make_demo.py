@@ -43,7 +43,7 @@ def gallery(path: Path, prof) -> None:
     for k, (name, make, (elev, azim), why, fix) in enumerate(SCENES):
         x, y = 0.01 + (k % 3) * 0.33, 0.47 - (k // 3) * 0.45
         mesh = make()
-        r = lint(mesh, prof, resolution=0.5)
+        r = lint(mesh, prof, uses="watertight", resolution=0.5)
         rows = [p for p in problems(mesh, r) if p.title == name][:1]
         if not rows:
             raise SystemExit(f"gallery: '{name}' was not found in its own demo part")
@@ -70,7 +70,7 @@ def main() -> None:
     }
     for name, mesh in parts.items():
         write_stl(mesh, DOCS / f"{name}.stl")
-        r = lint(mesh, prof, resolution=0.8)
+        r = lint(mesh, prof, uses="watertight", resolution=0.8)
         print(f"{name}: {'OK' if r.ok else 'FAIL'}")
         for f in r.findings:
             print(f"  {f.severity:7s} {f.check:8s} {f.message}")

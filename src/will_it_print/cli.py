@@ -18,7 +18,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from . import __version__, profiles
-from .lint import ERROR, OK, SKIPPED, WARNING, Report, lint, to_fix_spots
+from .lint import ERROR, OK, SKIPPED, WARNING, Report, held_shares, lint, to_fix_spots
 from .mesh import read_parts
 
 _MARK = {ERROR: "✗", WARNING: "!", "info": "·", OK: "✓", SKIPPED: "-"}
@@ -32,8 +32,15 @@ def _summary(r: Report) -> dict[str, str]:
     if w is not None:
         def _mm(v):
             return f"none under {w.max_mm:.1f} mm" if v is None else f"{v:.2f} mm"
-        out["walls"] = f"thinnest {_mm(w.min_mm['wall'])}"
-        out["floors"] = f"thinnest {_mm(w.min_mm['skin'])}"
+        lim = r.limits
+        for key, kind, need, unit in (("walls", "wall", lim.wall_lines, "line"),
+                                      ("floors", "skin", lim.floor_layers, "layer")):
+            shares = held_shares(w, kind, need)
+            total = sum(a for _, a in shares)
+            spread = ", ".join(f"{'≥' if n == need else ''}{n}: {100 * a / total:.0f}%"
+                               for n, a in shares if a > 0) if total else "none"
+            out[key] = (f"{lim.label} needs {need} {unit}s; thinnest {_mm(w.min_mm[kind])}; "
+                        f"{unit}s held by area {spread}")
         out["details"] = f"thinnest tip {_mm(w.min_mm['edge'])}"
     else:
         out["walls"] = out["floors"] = out["details"] = "not checked (--no-wall)"
@@ -73,6 +80,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--profile", default="generic-fdm-0.4",
                     help="built-in profile (" + ", ".join(profiles.available())
                     + ") or a .toml file; default generic-fdm-0.4")
+    ap.add_argument("--use", metavar="USES",
+                    help="what the part is for, sets the wall lines and floor layers it needs: "
+                         "decor, watertight, load (or deko, wasser, tragen), several with "
+                         "commas; default: the profile's (decor)")
     ap.add_argument("--resolution", type=float, default=1.0,
                     help="wall and bridge checks: longest sample edge in mm "
                          "(smaller = finer, slower)")
@@ -89,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--png takes a single input file")
     try:
         prof = profiles.load(a.profile)
+        prof.limits(a.use)
     except (ValueError, OSError, KeyError, TypeError) as e:
         print(f"will-it-print: {e}", file=sys.stderr)
         return 2
@@ -101,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         single = len(parts) == 1
         for k, (name, mesh) in enumerate(parts, start=1):
-            r = lint(mesh, prof, wall=not a.no_wall, turn=not a.no_turn,
+            r = lint(mesh, prof, uses=a.use, wall=not a.no_wall, turn=not a.no_turn,
                      resolution=a.resolution)
             worst = max(worst, 0 if r.ok else 1)
             label = path if single else f"{path} › {name}"

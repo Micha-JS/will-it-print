@@ -18,6 +18,8 @@ from .lint import (
     SKIPPED,
     WARNING,
     Report,
+    layers_held,
+    lines_held,
     pose_text,
     spot_hint,
     thin_severity,
@@ -70,9 +72,10 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
         t = np.nan_to_num(wal.thickness, nan=np.inf)
         scen = wal.sample_tris.mean(axis=1)
         for code, name, title, lo, rec in (
-                (0, "wall", "Wall too thin", prof.min_wall_mm, prof.recommended_wall_mm),
-                (1, "skin", "Floor / roof too thin", prof.min_skin_mm,
-                 prof.recommended_skin_mm)):
+                (0, "wall", "Wall too thin", r.limits.min_wall_mm,
+                 r.limits.recommended_wall_mm),
+                (1, "skin", "Floor / roof too thin", r.limits.min_skin_mm,
+                 r.limits.recommended_skin_mm)):
             judged = thin_severity(wal, name, lo, rec)
             if judged is None or judged[0] not in _SEV:
                 continue
@@ -80,9 +83,14 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
             lim = lo if word == "min" else rec
             bad = (wal.kind == code) & (t < lim)
             tmin = float(t[bad].min())
-            rows.append(Problem(sev, title, f"{tmin:.2f} mm", f"{word} {lim:g} mm",
-                                f"make it {lim:g} mm or thicker", samples=bad,
-                                points=scen[bad & (t <= tmin + 0.05)]))
+            if name == "wall":
+                held, need, unit = lines_held(tmin, prof), r.limits.wall_lines, "lines"
+            else:
+                held, need, unit = layers_held(tmin, prof), r.limits.floor_layers, "layers"
+            rows.append(Problem(sev, title, f"{tmin:.2f} mm = {held} {unit}",
+                                f"{r.limits.label}: {need} {unit}",
+                                f"make it {rec:.2f} mm ({need} {unit}) or thicker",
+                                samples=bad, points=scen[bad & (t <= tmin + 0.05)]))
 
     for k, i in to_fix_spots(ovh, prof)[0][:SHOWN_SPOTS]:
         sev, _ = spot_hint(i, prof)

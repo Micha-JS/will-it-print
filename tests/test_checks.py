@@ -319,11 +319,12 @@ def test_closest_points_regions():
 
 def test_lint_thin_box_fails_and_tube_passes(tmp_path):
     prof = profiles.load("p1s-petg")
-    bad = lint(shapes.hollow_box((20, 20, 20), 0.8), prof)
-    # 0.8 mm: an error as a wall (under 1.2), but four layers as floor and roof (fine)
-    assert not bad.ok and "wall" in {f.check for f in bad.findings}
-    assert "skin" not in {f.check for f in bad.findings}
-    good = lint(shapes.tube(r_out=10, wall=2.0), prof)
+    bad = lint(shapes.hollow_box((20, 20, 20), 0.8), prof, uses="watertight")
+    # 0.8 mm: 1 line where watertight needs 3 (an error), 4 layers where it needs 5 (a warning)
+    sev = {f.check: f.severity for f in bad.findings}
+    assert not bad.ok and sev["wall"] == "error" and sev["skin"] == "warning"
+    assert lint(shapes.hollow_box((20, 20, 20), 0.8), prof).ok      # decor: 2 lines, 3 layers
+    good = lint(shapes.tube(r_out=10, wall=2.0), prof, uses="watertight,load")
     assert good.ok, good.findings
 
 
@@ -349,7 +350,11 @@ def test_ascii_stl(tmp_path):
 def test_profiles_load():
     assert "p1s-petg" in profiles.available()
     p = profiles.load("p1s-petg")
-    assert p.min_wall_mm == 1.2 and p.build_volume_mm == (256.0, 256.0, 256.0)
+    assert p.build_volume_mm == (256.0, 256.0, 256.0) and p.default_use == "decor"
+    w = p.limits("watertight")
+    assert (w.wall_lines, w.floor_layers) == (3, 5)
+    assert w.recommended_wall_mm == pytest.approx(1.32) and w.min_wall_mm == pytest.approx(1.188)
+    assert w.recommended_skin_mm == pytest.approx(1.0) and w.min_skin_mm == pytest.approx(0.8)
     with pytest.raises(ValueError):
         profiles.load("no-such-printer")
 
@@ -418,7 +423,7 @@ def test_card_lists_only_what_to_fix(tmp_path):
     from will_it_print.plot import card, problems
     prof = profiles.load("p1s-petg")
     thin = shapes.pot(wall=0.9, lip=4.0)
-    r = lint(thin, prof, resolution=1.5)
+    r = lint(thin, prof, uses="watertight", resolution=1.5)
     rows = problems(thin, r)
     assert [(p.severity, p.title) for p in rows] == [("error", "Wall too thin"),
                                                      ("warning", "Overhang too steep")]
@@ -580,7 +585,8 @@ def test_cli_checks_a_3mf_part_by_part(tmp_path, capsys):
     from will_it_print.cli import main
     write_3mf([("good", shapes.tube(r_out=10, wall=2.0)),
                ("thin", shapes.hollow_box((20, 20, 20), 0.8))], tmp_path / "plate.3mf")
-    code = main([str(tmp_path / "plate.3mf"), "--profile", "p1s-petg", "--no-turn"])
+    code = main([str(tmp_path / "plate.3mf"), "--profile", "p1s-petg", "--no-turn",
+                 "--use", "wasser"])
     text = capsys.readouterr().out
     assert code == 1 and "› good" in text and "› thin" in text
     assert main([str(tmp_path / "nothing.3mf")]) == 2
@@ -636,7 +642,7 @@ def test_a_gentle_overhang_is_counted_not_listed():
 
 def test_findings_are_sorted_into_groups():
     prof = profiles.load("p1s-petg")
-    r = lint(shapes.pot(wall=0.9, lip=4.0), prof, resolution=0.8)
+    r = lint(shapes.pot(wall=0.9, lip=4.0), prof, uses="watertight", resolution=0.8)
     status = {g["key"]: g["status"] for g in r.groups()}
     assert list(status) == ["closed", "walls", "floors", "details", "overhang", "plate"]
     assert status["closed"] == "ok" and status["walls"] == "error"
@@ -644,3 +650,32 @@ def test_findings_are_sorted_into_groups():
     assert r.to_dict()["groups"]["walls"]["status"] == "error"
     quick = {g["key"]: g["status"] for g in lint(shapes.pot(), prof, wall=False).groups()}
     assert quick["walls"] == quick["floors"] == quick["details"] == "skipped"
+
+
+def test_uses_take_the_strictest_and_know_their_aliases(tmp_path):
+    p = profiles.load("p1s-petg")
+    both = p.limits("deko, tragen")
+    assert both.uses == ("decor", "load") and (both.wall_lines, both.floor_layers) == (4, 6)
+    assert p.limits(["wasser"]) == p.limits("watertight")
+    with pytest.raises(ValueError):
+        p.limits("bulletproof")
+    old = tmp_path / "old.toml"                 # a profile file from before uses
+    old.write_text("\n".join([
+        'name = "old"', 'printer = "x"', 'material = "y"', "nozzle_mm = 0.4",
+        "line_width_mm = 0.42", "min_wall_mm = 0.84", "recommended_wall_mm = 1.26",
+        "layer_height_mm = 0.2", "min_skin_mm = 0.6", "recommended_skin_mm = 0.8",
+        "max_overhang_deg = 45.0", "bridge_max_mm = 30.0", "build_volume_mm = []"]))
+    lim = profiles.load(str(old)).limits()
+    assert (lim.wall_lines, lim.floor_layers) == (3, 4)
+
+
+def test_lines_and_layers_held():
+    from will_it_print.lint import held_shares, layers_held, lines_held
+    p = profiles.load("p1s-petg")                    # 0.44 mm lines, squeezed to 0.396
+    assert [lines_held(t, p) for t in (0.2, 0.35, 0.8, 1.2, 1.32, 1.6)] == [0, 1, 2, 3, 3, 4]
+    assert [layers_held(t, p) for t in (0.19, 0.6, 0.8, 1.0)] == [0, 3, 4, 5]
+    r = lint(shapes.tube(r_out=12, wall=0.9, height=18, segments=64), p, uses="watertight")
+    shares = held_shares(r.wall, "wall", 3)
+    assert [n for n, _ in shares] == [0, 1, 2, 3]
+    assert sum(a for _, a in shares) == pytest.approx(r.wall.area_mm2["wall"])
+    assert max(shares, key=lambda s: s[1])[0] == 2         # the tube: 2 lines nearly all over

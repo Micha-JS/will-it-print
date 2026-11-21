@@ -71,6 +71,7 @@ class WallResult:
     resolution_mm: float
     edge_pad_mm: float
     samples: int = 0
+    area_mm2: dict[str, float] = field(default_factory=dict)   # kind -> all its surface
     thickness: np.ndarray | None = field(default=None, repr=False, compare=False)
     kind: np.ndarray | None = field(default=None, repr=False, compare=False)
     sample_tris: np.ndarray | None = field(default=None, repr=False, compare=False)
@@ -219,7 +220,7 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
         near = _sharp_edge_distance(mesh, p[thin], edge_pad) < edge_pad
         taper = _dot(n[thin], foot_n[thin]) > -math.cos(math.radians(TAPER_DEG))
         kind[thin[near | taper]] = 2
-    mins, ats, areas = {}, {}, {}
+    mins, ats, areas, totals = {}, {}, {}, {}
     for k, name in enumerate(KINDS):
         sel = np.flatnonzero((kind == k) & np.isfinite(thick))
         if len(sel):
@@ -231,9 +232,11 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
         tk = np.nan_to_num(thick, nan=np.inf)
         areas[name] = {lim_name: float(area[(kind == k) & (tk < lim)].sum())
                        for lim_name, lim in limits.get(name, {}).items()}
+        totals[name] = float(area[kind == k].sum())
     return WallResult(min_mm=mins, at_mm=ats, thin_area_mm2=areas, max_mm=max_mm,
                       resolution_mm=resolution, edge_pad_mm=edge_pad, samples=len(p),
-                      thickness=thick, kind=kind, sample_tris=t, sample_parent=parent)
+                      area_mm2=totals, thickness=thick, kind=kind, sample_tris=t,
+                      sample_parent=parent)
 
 
 def sharp_edges(mesh: Mesh, angle_deg: float = 30.0) -> np.ndarray:

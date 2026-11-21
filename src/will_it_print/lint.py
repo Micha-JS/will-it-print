@@ -8,7 +8,7 @@ from .manifold import ManifoldResult, check_manifold
 from .mesh import Mesh
 from .orient import POSES
 from .overhang import Island, OverhangResult, check_overhang
-from .profiles import Profile
+from .profiles import Limits, Profile
 from .wall import WallResult, check_wall
 
 ERROR, WARNING, INFO = "error", "warning", "info"
@@ -70,6 +70,7 @@ class Report:
     wall: WallResult | None
     findings: list[Finding] = field(default_factory=list)
     pose: dict | None = None     # a side it prints better on, when there is one
+    limits: Limits | None = None  # the wall and floor limits for the part's uses
 
     @property
     def ok(self) -> bool:
@@ -102,13 +103,17 @@ class Report:
                            for g in self.groups()},
                 "findings": [f.__dict__ for f in self.findings],
                 "manifold": self.manifold.to_dict(), "overhang": self.overhang.to_dict(),
-                "wall": self.wall.to_dict() if self.wall else None, "pose": self.pose}
+                "wall": self.wall.to_dict() if self.wall else None, "pose": self.pose,
+                "limits": self.limits.__dict__ if self.limits else None}
 
 
-def lint(mesh: Mesh, profile: Profile, *, wall: bool = True, turn: bool = True,
-         resolution: float = 1.0) -> Report:
-    """Every check of ``mesh`` against ``profile``. ``turn`` also tries the part on its
-    other sides when its overhangs need fixing (a few more overhang checks)."""
+def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
+         wall: bool = True, turn: bool = True, resolution: float = 1.0) -> Report:
+    """Every check of ``mesh`` against ``profile``. ``uses``: what the part is for
+    ("decor", "watertight", "load", or several; default the profile's), which sets the
+    wall lines and floor layers it needs. ``turn`` also tries the part on its other sides
+    when its overhangs need fixing (a few more overhang checks)."""
+    lims = profile.limits(uses)
     lo, hi = mesh.bounds
     size = [float(x) for x in hi - lo]
     man = check_manifold(mesh)
@@ -116,14 +121,20 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True, turn: bool = True,
                          resolution=resolution)
     wal = None
     if wall:
-        wal = check_wall(mesh, {"wall": {"min": profile.min_wall_mm,
-                                         "recommended": profile.recommended_wall_mm},
-                                "skin": {"min": profile.min_skin_mm,
-                                         "recommended": profile.recommended_skin_mm},
+        lw, h = profile.line_width_mm * profile.line_squeeze, profile.layer_height_mm
+        wal = check_wall(mesh, {"wall": {"min": lims.min_wall_mm,
+                                         "recommended": lims.recommended_wall_mm,
+                                         **{f"lines_{k}": profile.min_line_mm if k == 1
+                                            else k * lw for k in range(1, lims.wall_lines + 1)}},
+                                "skin": {"min": lims.min_skin_mm,
+                                         "recommended": lims.recommended_skin_mm,
+                                         **{f"layers_{k}": k * h - 1e-6
+                                            for k in range(1, lims.floor_layers + 1)}},
                                 "edge": {"line": profile.line_width_mm}},
-                         max_mm=max(3.0, 2.0 * profile.recommended_wall_mm),
+                         max_mm=max(3.0, 2.0 * lims.recommended_wall_mm),
                          resolution=resolution, edge_pad=profile.line_width_mm)
-    r = Report(profile=profile, size_mm=size, manifold=man, overhang=ovh, wall=wal)
+    r = Report(profile=profile, size_mm=size, manifold=man, overhang=ovh, wall=wal,
+               limits=lims)
     add = r.findings.append
 
     # --- watertightness
@@ -218,22 +229,26 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True, turn: bool = True,
 
     # --- walls (line widths), skins (layers), edges (information only)
     if wal is not None:
-        for kind, lo, rec, what in (
-                ("wall", profile.min_wall_mm, profile.recommended_wall_mm, "wall"),
-                ("skin", profile.min_skin_mm, profile.recommended_skin_mm,
-                 "floor / roof / ledge")):
+        for kind, lo, rec, what, need in (
+                ("wall", lims.min_wall_mm, lims.recommended_wall_mm, "wall",
+                 f"{lims.label} needs {lims.wall_lines} lines"),
+                ("skin", lims.min_skin_mm, lims.recommended_skin_mm, "floor / roof / ledge",
+                 f"{lims.label} needs {lims.floor_layers} layers")):
             judged = thin_severity(wal, kind, lo, rec)
             if judged is None:
                 continue
             sev, limit = judged
             mn = wal.min_mm[kind]
+            held = (lines_held(mn, profile) if kind == "wall" else layers_held(mn, profile))
+            unit = "line" if kind == "wall" else "layer"
             where = f" at ({_fmt3(wal.at_mm[kind])})"
             if sev == ERROR:
-                add(Finding(ERROR, kind, f"thinnest {what} {mn:.2f} mm{where}, under {lo:g} mm;"
-                            f" {wal.thin_area_mm2[kind]['min']:.1f} mm² of surface is that thin"))
+                add(Finding(ERROR, kind, f"thinnest {what} {mn:.2f} mm = {held} {unit}(s)"
+                            f"{where}; {need} (under {lo:.2f} mm fails): "
+                            f"{wal.thin_area_mm2[kind]['min']:.1f} mm² of surface is that thin"))
             elif sev == WARNING:
                 add(Finding(WARNING, kind, f"thinnest {what} {mn:.2f} mm{where}, under the "
-                            f"recommended {rec:g} mm"))
+                            f"{rec:g} mm of {need}"))
             else:
                 area = wal.thin_area_mm2[kind][limit]
                 add(Finding(INFO, kind, f"a speck of {what} {mn:.2f} mm thin{where}, only "
@@ -245,6 +260,29 @@ def lint(mesh: Mesh, profile: Profile, *, wall: bool = True, turn: bool = True,
                         f"than one line ({profile.line_width_mm:g} mm): the slicer leaves "
                         "those off"))
     return r
+
+
+def lines_held(t: float, profile: Profile) -> int:
+    """How many wall lines a wall ``t`` mm thick holds: 0 under the narrowest line,
+    else as many as fit with each line squeezed to ``line_squeeze`` of its width."""
+    if t < profile.min_line_mm:
+        return 0
+    return max(1, int(t / (profile.line_width_mm * profile.line_squeeze) + 1e-9))
+
+
+def held_shares(wal: WallResult, kind: str, need: int) -> list[tuple[int, float]]:
+    """``[(n, area mm²), ...]``: the surface of ``kind`` ("wall" or "skin") that holds
+    n lines (layers), for n = 0 .. need - 1, then ``need`` for "need or more"."""
+    pre = "lines" if kind == "wall" else "layers"
+    under = [wal.thin_area_mm2[kind].get(f"{pre}_{k}", 0.0) for k in range(1, need + 1)]
+    total = wal.area_mm2.get(kind, 0.0)
+    out = [(0, under[0])] + [(k, under[k] - under[k - 1]) for k in range(1, need)]
+    return out + [(need, max(0.0, total - under[-1]))]
+
+
+def layers_held(t: float, profile: Profile) -> int:
+    """How many whole layers fit in a floor ``t`` mm thick."""
+    return int(t / profile.layer_height_mm + 1e-6)
 
 
 SHORT_LINES = 2.0     # a spot sticking out no more than this many lines prints as is

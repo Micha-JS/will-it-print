@@ -5,13 +5,13 @@ you wait four hours, before the print fails — whether the part is watertight, 
 walls are thick enough to extrude, and where it hangs out over thin air.
 
 ```console
-$ will-it-print demo_pot_thin.stl --profile p1s-petg
+$ will-it-print demo_pot_thin.stl --profile p1s-petg --use watertight
 demo_pot_thin.stl  (p1s-petg: Bambu Lab P1S, PETG)
   1792 triangles, volume 33.2 cm³
   ✓ Closed               yes (open 0, overshared 0, flipped 0, shells 1)
-  ✗ Walls                thinnest 0.92 mm
-      ✗ thinnest wall 0.92 mm at (39.2 × 7.7 × 3.0), under 1.2 mm; 15856.3 mm² of surface is that thin
-  ✓ Floors & roofs       thinnest 2.00 mm
+  ✗ Walls                watertight needs 3 lines; thinnest 0.92 mm; lines held by area 2: 47%, ≥3: 53%
+      ✗ thinnest wall 0.92 mm = 2 line(s) at (39.2 × 7.7 × 3.0); watertight needs 3 lines (under 1.19 mm fails): 15241.6 mm² of surface is that thin
+  ✓ Floors & roofs       watertight needs 5 layers; thinnest 2.00 mm; layers held by area ≥5: 100%
   ✓ Fine details         thinnest tip 0.92 mm
   ! Overhangs & bridges  <=45° 92.1%  45-55° 0.0%  >55° 7.9%; 1 spot(s) to fix
       ! spot 1: 1342 mm² steeper than 45° at (-33.7 × -36.0 × 56.5), steepest 69°: leans out at 69°, 4.0 mm: make it 45° or steeper, or a 45° chamfer under it
@@ -50,6 +50,7 @@ will-it-print part.stl                             # check against a cautious de
 will-it-print plate.3mf                           # a slicer project: each part as placed
 will-it-print part.stl --profile p1s-petg          # a built-in profile ...
 will-it-print part.stl --profile my-printer.toml   # ... or your own
+will-it-print pot.stl --use watertight,load        # what it is for: decor, watertight, load
 will-it-print part.stl --png part.png              # draw the report card
 will-it-print *.stl --json                         # for scripts and CI
 will-it-print part.stl --no-turn                   # don't try the other sides
@@ -98,8 +99,8 @@ A profile is a few numbers in a TOML file. Two come built in:
 
 | | `generic-fdm-0.4` | `p1s-petg` |
 |---|---|---|
-| min / recommended wall | 0.84 / 1.26 mm | 1.2 / 1.32 mm |
-| min / recommended floor | 0.6 / 0.8 mm | 0.6 / 0.8 mm |
+| line width / layer height | 0.42 / 0.2 mm | 0.44 / 0.2 mm |
+| narrowest line the slicer lays | 0.30 mm | 0.30 mm |
 | max overhang | 45° | 45° |
 | max bridge | 30 mm | 58 mm |
 | overhang spots smaller than this are only listed | 2 mm² | 2 mm² |
@@ -108,14 +109,24 @@ A profile is a few numbers in a TOML file. Two come built in:
 Copy one from [`src/will_it_print/profiles/`](src/will_it_print/profiles/), change the numbers
 to your printer and material, and pass the file with `--profile`.
 
-**What the part is for matters too.** The floor limits above (3 and 4 layers at 0.2 mm) suit
-ordinary parts. Raise them in your copy when:
+### What the part is for
 
-- **it has to hold water** (pots, trays, containers): 3–4 layers can leave pinholes — try
-  `min_skin_mm = 0.8` and `recommended_skin_mm = 1.2`;
-- **something heavy stands on it**: judge floors like walls, from about 1.2 mm.
+Walls are judged in **lines** side by side, floors and roofs in **layers** stacked. How many
+a part needs depends on what it is for; pass it with `--use` (several with commas, the
+strictest wins; German works too: `deko`, `wasser`, `tragen`):
 
-Decorative parts and lids are fine with the defaults.
+| `--use` | walls | floors / roofs | where the numbers come from |
+|---|---|---|---|
+| `decor` (default) | 2 lines | 3 layers | Bambu Studio's defaults |
+| `watertight` | 3 lines | 5 layers | P1S profile: 3 lines held water in the author's test of a smooth wall; 5 layers is the author's print profile, **not tested** for tightness |
+| `load` | 4 lines | 6 layers | **a proposal**, not backed by a load test |
+
+A wall thinner than its lines at full width is a warning; one that cannot hold them even
+with each line squeezed by a tenth is an error (P1S, watertight: under 1.32 mm a warning,
+under 1.19 mm an error). A floor one layer short is a warning, two short an error. Under
+0.30 mm (Bambu: a line is 0.75–1.5 × the nozzle) the slicer lays nothing at all. The report
+shows how much of the surface holds 0, 1, 2 ... lines. Change the numbers in your copy of
+the profile (`[uses.…]`) when your own tests say otherwise.
 
 ## What it does not do (yet)
 

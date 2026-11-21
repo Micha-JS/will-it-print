@@ -1,19 +1,36 @@
 # Bambu Lab P1S, 0.4 mm nozzle, PETG.
 # Numbers from the author's own printer standard, not from a datasheet:
-#   wall line width pinned at 0.44 mm, so 3 perimeters = 1.32 mm;
-#   1.2 mm is the hard floor (3 lines at the stock 0.42 mm, with nothing to spare);
+#   wall line width pinned at 0.44 mm, so 3 lines = 1.32 mm;
+#   a watertight wall is 3 lines: under 1.19 mm (3 lines squeezed 10 %) it fails;
 #   45° from vertical prints unsupported; bridges up to ~58 mm over non-functional voids.
 name = "p1s-petg"
 printer = "Bambu Lab P1S"
 material = "PETG"
 nozzle_mm = 0.4
 line_width_mm = 0.44
-min_wall_mm = 1.2           # below this: error
-recommended_wall_mm = 1.32  # below this: warning (3 perimeters at 0.44)
 layer_height_mm = 0.2
-min_skin_mm = 0.6            # floors, roofs, ledges: below this error (3 layers)
-recommended_skin_mm = 0.8    # below this warning (4 layers)
 max_overhang_deg = 45.0     # from vertical
 min_overhang_mm2 = 2.0      # smaller overhang spots: information, not a warning
 bridge_max_mm = 58.0        # longest flat ceiling held at both ends
 build_volume_mm = [256.0, 256.0, 256.0]
+
+min_line_mm = 0.30          # Bambu wiki: a line may be 0.75-1.5 x the nozzle; narrower: nothing
+line_squeeze = 0.9          # a wall a tenth under its lines still holds them (narrower lines)
+default_use = "decor"
+
+# What the part is for. Walls in LINES of line_width_mm, floors in LAYERS of layer_height_mm.
+# --use picks one or more; the strictest wins.
+[uses.decor]
+wall_lines = 2              # Bambu Studio's default: 2 walls
+floor_layers = 3            # Bambu Studio's default: 3 bottom layers
+note = "Bambu Studio defaults"
+
+[uses.watertight]
+wall_lines = 3
+floor_layers = 5
+note = "walls: 3 lines held water in the author's test of a smooth wall (not with ribs or collars); floors: 5 layers is the author's print profile, not tested for tightness"
+
+[uses.load]
+wall_lines = 4
+floor_layers = 6
+note = "a proposal, not backed by a load test: carry, hang, clamp"
