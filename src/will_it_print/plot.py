@@ -44,7 +44,8 @@ KIND_FIX = {"ledge": "45° chamfer under it, or a pillar at its end → a bridge
             "rounded": "a 45° chamfer under it, or support",
             "foot": "a 45° chamfer instead of the rounding"}
 _OTHER_TITLE = {"manifold": "Mesh not clean", "size": "Size", "bed": "Bed contact",
-                "overhang": "More overhang spots", "bridge": "More long bridges"}
+                "overhang": "More overhang spots", "bridge": "More long bridges",
+                "slender": "More slender parts", "slice": "The slicer says"}
 
 
 @dataclass
@@ -127,9 +128,10 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
                                 points=np.array([b.at_mm])))
 
     for f in r.findings:
-        placeless = f.check in ("manifold", "size", "bed") or f.message.startswith("...")
+        placeless = (f.check in ("manifold", "size", "bed", "slice")
+                     or f.message.startswith("..."))
         if f.severity in _SEV and placeless:
-            rows.append(Problem(f.severity, _OTHER_TITLE[f.check], fix=f.message))
+            rows.append(Problem(f.severity, _OTHER_TITLE.get(f.check, "Other"), fix=f.message))
 
     rows.sort(key=lambda p: p.severity != ERROR)
     return rows

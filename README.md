@@ -51,6 +51,7 @@ will-it-print plate.3mf                           # a slicer project: each part 
 will-it-print part.stl --profile p1s-petg          # a built-in profile ...
 will-it-print part.stl --profile my-printer.toml   # ... or your own
 will-it-print pot.stl --use watertight,load        # what it is for: decor, watertight, load
+will-it-print part.stl --profile p1s-petg --slice  # and slice it in Bambu Studio (installed)
 will-it-print part.stl --png part.png              # draw the report card
 will-it-print *.stl --json                         # for scripts and CI
 will-it-print part.stl --no-turn                   # don't try the other sides
@@ -129,9 +130,22 @@ under 1.19 mm an error). A floor one layer short is a warning, two short an erro
 shows how much of the surface holds 0, 1, 2 ... lines. Change the numbers in your copy of
 the profile (`[uses.…]`) when your own tests say otherwise.
 
+### Slice it too (`--slice`)
+
+With Bambu Studio installed, `--slice` slices the part twice — without and with support —
+using the Bambu Studio presets the profile names (`[slicer]`; `p1s-petg` has the P1S with
+PETG Basic at 0.20 mm), or the ones you pick with `--slice-process` / `--slice-filament`
+(your own presets work too). A **Slicer** group then gives grams and print time, what
+support would add, and anything Bambu Studio warns about ("floating cantilever"). If Bambu
+Studio cannot slice the part at all, that is an error. Set `WIP_BAMBU` if it is not in its
+usual place. The numbers are Bambu's estimate with those presets: good for comparing
+parts, not a promise to the minute. How the command line is driven, and its pitfalls, is
+written at the top of [`slicer.py`](src/will_it_print/slicer.py).
+
 ## What it does not do (yet)
 
-- **Slicing.** It does not replace your slicer — it tells you what to fix before you open it.
+- **Replace your slicer.** It tells you what to fix before you open it; `--slice` only
+  asks Bambu Studio for its numbers.
 - **Other formats.** STL (binary and ASCII) and 3MF only. From a 3MF it reads the shapes
   and how they lie on the plate — not colours, materials or the slicer's settings.
 

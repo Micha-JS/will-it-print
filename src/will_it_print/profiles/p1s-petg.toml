@@ -38,3 +38,10 @@ note = "walls: 3 lines held water in the author's test of a smooth wall (not wit
 wall_lines = 4
 floor_layers = 6
 note = "a proposal, not backed by a load test: carry, hang, clamp"
+
+# --slice: Bambu Studio's own presets, by name (the P1S uses the X1C process and filament)
+[slicer]
+machine = "Bambu Lab P1S 0.4 nozzle"
+process = "0.20mm Standard @BBL X1C"
+filament = "Bambu PETG Basic @BBL X1C"
+plate = "Textured PEI Plate"           # the default Cool Plate refuses PETG

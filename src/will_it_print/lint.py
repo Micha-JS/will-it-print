@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from . import orient
+from . import orient, slicer
 from .manifold import ManifoldResult, check_manifold
 from .mesh import Mesh
 from .orient import POSES
 from .overhang import Island, OverhangResult, check_overhang
 from .profiles import Limits, Profile
 from .slender import Column, Plate, find_columns, find_plates
+from .slicer import SliceResult
 from .wall import WallResult, check_wall
 
 ERROR, WARNING, INFO = "error", "warning", "info"
@@ -75,6 +76,7 @@ class Report:
     limits: Limits | None = None  # the wall and floor limits for the part's uses
     columns: list[Column] = field(default_factory=list)   # most slender first
     plates: list[Plate] = field(default_factory=list)     # (only looked for under load)
+    slice: SliceResult | None = None                      # from --slice
 
     @property
     def ok(self) -> bool:
@@ -110,7 +112,14 @@ class Report:
                 "wall": self.wall.to_dict() if self.wall else None, "pose": self.pose,
                 "limits": self.limits.__dict__ if self.limits else None,
                 "columns": [c.to_dict() for c in self.columns],
-                "plates": [p.to_dict() for p in self.plates]}
+                "plates": [p.to_dict() for p in self.plates],
+                "slice": self.slice.to_dict() if self.slice else None}
+
+    def add_slice(self, res: SliceResult) -> None:
+        """Put a Bambu Studio slice into the report (the slicer group)."""
+        self.slice = res
+        for sev, msg in slicer.findings(res):
+            self.findings.append(Finding(sev, "slice", msg))
 
 
 def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,

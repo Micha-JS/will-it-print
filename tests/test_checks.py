@@ -704,3 +704,56 @@ def test_a_wide_thin_plate_sags_only_under_load():
     r = lint(table, prof, uses="load", turn=False)
     assert r.plates and r.plates[0].span_mm == pytest.approx(67.7, abs=3)
     assert "sag" in {f.check for f in r.findings}
+
+
+def test_slicer_presets_are_flattened_and_results_read(tmp_path, monkeypatch):
+    import json
+
+    from will_it_print import slicer
+    data = tmp_path / "BambuStudio"
+    for d, kind, name, body in (
+            ("system/BBL", "machine", "base", {"printable_height": "250", "a": "1"}),
+            ("system/BBL", "machine", "P1S", {"inherits": "base", "a": "2"}),
+            ("user/1", "process", "mine", {"inherits": "std", "wall_loops": "4"}),
+            ("system/BBL", "process", "std", {"wall_loops": "2", "top": "5"})):
+        f = data / d / kind / f"{name}.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"name": name, **body}))
+    index = slicer._index(data)
+    m = slicer.flatten(index, "machine", "P1S")
+    assert m["a"] == "2" and m["printable_height"] == "250"
+    assert m["inherits"] == "P1S" and m["name"] != "P1S" and m["from"] == "User"
+    p = slicer.flatten(index, "process", "mine")             # a user preset: its system root
+    assert p["inherits"] == "std" and p["wall_loops"] == "4" and p["top"] == "5"
+    with pytest.raises(slicer.SlicerError):
+        slicer.flatten(index, "filament", "none")
+    run = slicer.parse_result({"return_code": 0, "sliced_plates": [{
+        "total_predication": 5040.0, "filaments": [{"total_used_g": 35.5}],
+        "feature_type_times": {"Outer wall": 2000.0, "Support": 120.0,
+                               "Support interface": 60.0},
+        "warning_message": "It seems object part.stl has floating cantilever."}]})
+    assert run.ok and run.grams == 35.5 and run.minutes == 84.0 and run.support_minutes == 3.0
+    res = slicer.SliceResult("m", "p", "f", run, run)
+    sev = [s for s, _ in slicer.findings(res)]
+    assert sev == ["info", "warning", "info"]
+    failed = slicer.SliceResult("m", "p", "f", slicer.parse_result(
+        {"return_code": -100, "error_string": "Failed slicing the model."}), None)
+    assert slicer.findings(failed)[0][0] == "error"
+    monkeypatch.setenv("WIP_BAMBU", str(tmp_path / "nothing"))
+    with pytest.raises(slicer.SlicerError):
+        slicer.find_bambu()
+
+
+def test_slice_with_bambu_studio_when_installed():
+    from will_it_print import slicer
+    try:
+        slicer.find_bambu()
+    except slicer.SlicerError:
+        pytest.skip("Bambu Studio not installed")
+    prof = profiles.load("p1s-petg")
+    r = lint(shapes.ledge(reach=25, depth=15, height=15), prof, wall=False, turn=False)
+    r.add_slice(slicer.slice_part(shapes.ledge(reach=25, depth=15, height=15), prof.slicer))
+    assert r.slice.plain.ok and r.slice.plain.grams > 0.5
+    assert "cantilever" in r.slice.plain.warning
+    assert r.slice.supported.support_minutes > 0
+    assert {g["key"]: g["status"] for g in r.groups()}["slicer"] == "warning"

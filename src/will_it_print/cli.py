@@ -5,6 +5,7 @@
     will-it-print part.stl --profile p1s-petg    # a built-in profile, or a .toml of your own
     will-it-print part.stl --json                # machine-readable
     will-it-print part.stl --png part.png        # report card (needs will-it-print[plot])
+    will-it-print part.stl --slice               # and slice it in Bambu Studio (installed)
 
 Exit code: 0 no errors, 1 at least one error, 2 the file or a flag could not be read.
 """
@@ -20,6 +21,7 @@ from xml.etree import ElementTree as ET
 from . import __version__, profiles
 from .lint import ERROR, OK, SKIPPED, WARNING, Report, held_shares, lint, to_fix_spots
 from .mesh import read_parts
+from .slicer import SlicerError, duration, slice_part
 
 _MARK = {ERROR: "✗", WARNING: "!", "info": "·", OK: "✓", SKIPPED: "-"}
 
@@ -55,6 +57,10 @@ def _summary(r: Report) -> dict[str, str]:
         over += (f"; {len(o.bridges)} bridge(s), longest {o.bridges[0].span_mm:.1f} mm "
                  f"(limit {o.bridge_max_mm:g} mm)")
     out["overhang"] = over
+    if r.slice is not None:
+        p = r.slice.plain
+        out["slicer"] = (f"{p.grams:.1f} g, {duration(p.minutes)} (no support)" if p.ok
+                         else "could not slice")
     out["plate"] = (f"{' × '.join(f'{x:.1f}' for x in r.size_mm)} mm, "
                     f"{o.bed_area_mm2:.0f} mm² on the bed")
     return out
@@ -90,6 +96,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-wall", action="store_true", help="skip the wall check (fastest)")
     ap.add_argument("--no-turn", action="store_true",
                     help="don't try the part on its other sides")
+    ap.add_argument("--slice", action="store_true",
+                    help="also slice it with Bambu Studio (installed): grams, print time, what "
+                         "support costs and what Bambu warns about; uses the profile's presets")
+    ap.add_argument("--slice-process", metavar="NAME",
+                    help="--slice with this Bambu Studio process preset (yours or a system one)")
+    ap.add_argument("--slice-filament", metavar="NAME",
+                    help="--slice with this Bambu Studio filament preset")
     ap.add_argument("--json", action="store_true", help="print JSON instead of text")
     ap.add_argument("--png", metavar="FILE",
                     help="draw a report card: the problems circled on the part (single input; "
@@ -115,6 +128,13 @@ def main(argv: list[str] | None = None) -> int:
         for k, (name, mesh) in enumerate(parts, start=1):
             r = lint(mesh, prof, uses=a.use, wall=not a.no_wall, turn=not a.no_turn,
                      resolution=a.resolution)
+            if a.slice:
+                try:
+                    r.add_slice(slice_part(mesh, prof.slicer, process=a.slice_process,
+                                           filament=a.slice_filament))
+                except SlicerError as e:
+                    print(f"will-it-print: --slice: {e}", file=sys.stderr)
+                    return 2
             worst = max(worst, 0 if r.ok else 1)
             label = path if single else f"{path} › {name}"
             if a.json:

@@ -61,6 +61,7 @@ class Profile:
     sag_ratio: float = 50.0           # span : thickness of a plate under load (proposal)
     default_use: str = "decor"
     uses: dict[str, Use] = field(default_factory=dict)
+    slicer: dict[str, str] = field(default_factory=dict)  # Bambu Studio presets for --slice
 
     def limits(self, uses: str | list[str] | tuple[str, ...] | None = None) -> Limits:
         """The limits for a part with these uses (names or aliases, a list or "a,b");
@@ -113,7 +114,7 @@ def load(name_or_path: str) -> Profile:
                             max(2, round(legacy.get("recommended_skin_mm", 4 * h) / h)),
                             "from the profile's recommended wall and floor")
         raw["default_use"] = "decor"
-    prof = Profile(**raw, uses=uses)
+    prof = Profile(**raw, uses=uses)  # [slicer] stays a plain table
     if prof.default_use not in uses:
         raise ValueError(f"profile {prof.name}: default_use {prof.default_use!r} is not "
                          "one of its uses")
