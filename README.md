@@ -37,7 +37,7 @@ with its numbers, its findings below it; the card shows them as a row of coloure
 ## Install
 
 ```bash
-pip install "will-it-print[plot] @ git+https://github.com/Micha-JS/will-it-print@v0.3.0"
+pip install "will-it-print[plot] @ git+https://github.com/Micha-JS/will-it-print@v0.4.0"
 ```
 
 Python 3.11 or newer. The checks need only `numpy` and `scipy`; `[plot]` adds `matplotlib`

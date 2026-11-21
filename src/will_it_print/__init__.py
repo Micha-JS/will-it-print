@@ -13,7 +13,7 @@ from .overhang import check_overhang
 from .threemf import read_3mf, write_3mf
 from .wall import check_wall
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 __all__ = ["Finding", "Mesh", "Report", "check_manifold", "check_overhang", "check_wall",
            "find_bridges", "lint", "profiles", "read_3mf", "read_parts", "read_stl", "write_3mf",
            "write_stl"]
