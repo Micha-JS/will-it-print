@@ -627,6 +627,20 @@ def test_a_thin_speck_is_only_mentioned(mn, under_min, under_rec, expected):
     assert thin_severity(wal, "wall", 1.2, 1.32) == expected
 
 
+@pytest.mark.parametrize("wall, warned", [(1.32, False), (1.30, True)])
+def test_a_round_wall_drawn_at_the_limit_meets_it(wall, warned):
+    # The facets of a round wall measure it a hair thin: 1.32 mm drawn reads 1.317 at 48
+    # segments. Within LIMIT_TOL_MM of the 3-line limit it meets it; 0.02 mm under does not.
+    from will_it_print.lint import lines_held
+    p = profiles.load("p1s-petg")
+    cup = shapes.revolve([(0, 0), (15, 0), (15, 25), (15 - wall, 25), (15 - wall, 1.0),
+                          (0, 1.0)], 48)
+    r = lint(cup, p, uses="watertight", resolution=1.0, turn=False)
+    assert r.wall.min_wall_mm < wall
+    assert any(f.check == "wall" for f in r.findings) is warned
+    assert lines_held(r.wall.min_wall_mm, p) == 3     # squeezed lines: 1.30 still holds 3
+
+
 def test_a_gentle_overhang_is_counted_not_listed():
     lean = 12 * math.tan(math.radians(50))           # a wall leaning out at 50°
     m = shapes.extrude([(0, 0), (10, 0), (10 + lean, 12), (0, 12)], 15)
@@ -673,7 +687,7 @@ def test_lines_and_layers_held():
     from will_it_print.lint import held_shares, layers_held, lines_held
     p = profiles.load("p1s-petg")                    # 0.44 mm lines, squeezed to 0.396
     assert [lines_held(t, p) for t in (0.2, 0.35, 0.8, 1.2, 1.32, 1.6)] == [0, 1, 2, 3, 3, 4]
-    assert [layers_held(t, p) for t in (0.19, 0.6, 0.8, 1.0)] == [0, 3, 4, 5]
+    assert [layers_held(t, p) for t in (0.18, 0.6, 0.8, 1.0)] == [0, 3, 4, 5]
     r = lint(shapes.tube(r_out=12, wall=0.9, height=18, segments=64), p, uses="watertight")
     shares = held_shares(r.wall, "wall", 3)
     assert [n for n, _ in shares] == [0, 1, 2, 3]
