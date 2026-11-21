@@ -7,18 +7,26 @@ walls are thick enough to extrude, and where it hangs out over thin air.
 ```console
 $ will-it-print demo_pot_thin.stl --profile p1s-petg
 demo_pot_thin.stl  (p1s-petg: Bambu Lab P1S, PETG)
-  size        104.0 × 104.0 × 60.0 mm, 1792 triangles, volume 33.2 cm³
-  watertight  yes  (open 0, overshared 0, flipped 0, shells 1)
-  overhang    <=45° 92.1%  45-55° 0.0%  >55° 7.9%  (bed 5025 mm², 1 spot(s) to fix)
-  thinnest    wall 0.92 mm, floor/roof 2.00 mm, edges 0.92 mm
-  ! warning overhang spot 1: 1342 mm² steeper than 45° at (-33.7 × -36.0 × 56.5), steepest 69°: leans out at 69°, 4.0 mm: make it 45° or steeper, or a 45° chamfer under it
-  ✗ error   wall     thinnest wall 0.92 mm at (39.2 × 7.7 × 3.0), under 1.2 mm; 15856.3 mm² of surface is that thin
+  1792 triangles, volume 33.2 cm³
+  ✓ Closed               yes (open 0, overshared 0, flipped 0, shells 1)
+  ✗ Walls                thinnest 0.92 mm
+      ✗ thinnest wall 0.92 mm at (39.2 × 7.7 × 3.0), under 1.2 mm; 15856.3 mm² of surface is that thin
+  ✓ Floors & roofs       thinnest 2.00 mm
+  ✓ Fine details         thinnest tip 0.92 mm
+  ! Overhangs & bridges  <=45° 92.1%  45-55° 0.0%  >55° 7.9%; 1 spot(s) to fix
+      ! spot 1: 1342 mm² steeper than 45° at (-33.7 × -36.0 × 56.5), steepest 69°: leans out at 69°, 4.0 mm: make it 45° or steeper, or a 45° chamfer under it
+  ✓ Plate                104.0 × 104.0 × 60.0 mm, 5025 mm² on the bed
   => FAIL
 ```
 
 With `--png` it draws a report card: the part in grey, and only what needs fixing in colour,
 circled and numbered — **red** must be fixed, **amber** should be. The table beside it says
 what was measured, the limit, and what to do.
+
+The report is sorted into **groups**, one question each: Closed, Walls, Floors & roofs,
+Fine details, Overhangs & bridges, Plate. Each gets ✓ (fine), ! (should fix) or ✗ (must fix)
+with its numbers, its findings below it; the card shows them as a row of coloured chips and
+`--json` under `groups`.
 
 ![Report card of a demo pot: the thin wall circled in red, the lip in amber](docs/demo.png)
 

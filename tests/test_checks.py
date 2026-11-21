@@ -632,3 +632,15 @@ def test_a_gentle_overhang_is_counted_not_listed():
     assert any(f.severity == "warning" for f in lint(steep, profiles.load("p1s-petg"),
                                                     wall=False).findings
                if f.check == "overhang")
+
+
+def test_findings_are_sorted_into_groups():
+    prof = profiles.load("p1s-petg")
+    r = lint(shapes.pot(wall=0.9, lip=4.0), prof, resolution=0.8)
+    status = {g["key"]: g["status"] for g in r.groups()}
+    assert list(status) == ["closed", "walls", "floors", "details", "overhang", "plate"]
+    assert status["closed"] == "ok" and status["walls"] == "error"
+    assert status["overhang"] == "warning"
+    assert r.to_dict()["groups"]["walls"]["status"] == "error"
+    quick = {g["key"]: g["status"] for g in lint(shapes.pot(), prof, wall=False).groups()}
+    assert quick["walls"] == quick["floors"] == quick["details"] == "skipped"

@@ -34,11 +34,31 @@ def thin_severity(wal: WallResult, kind: str, lo: float, rec: float) -> tuple[st
     return INFO, "min" if mn < lo else "recommended"
 
 
+# The report is sorted into groups, one question each, in this order.
+GROUPS: tuple[tuple[str, str], ...] = (
+    ("closed", "Closed"),                   # is the surface a closed solid?
+    ("walls", "Walls"),                     # enough lines side by side?
+    ("floors", "Floors & roofs"),           # enough layers stacked?
+    ("details", "Fine details"),            # tips and edges the slicer leaves off
+    ("overhang", "Overhangs & bridges"),    # what hangs in the air
+    ("plate", "Plate"),                     # does it fit, does it stick
+    ("slicer", "Slicer"),                   # what the slicer itself says
+)
+CHECK_GROUP = {"manifold": "closed", "wall": "walls", "skin": "floors", "edge": "details",
+               "overhang": "overhang", "bridge": "overhang", "turn": "overhang",
+               "size": "plate", "bed": "plate", "slice": "slicer"}
+OK, SKIPPED = "ok", "skipped"
+
+
 @dataclass(frozen=True)
 class Finding:
     severity: str
     check: str
     message: str
+
+    @property
+    def group(self) -> str:
+        return CHECK_GROUP.get(self.check, "plate")
 
 
 @dataclass
@@ -55,8 +75,31 @@ class Report:
     def ok(self) -> bool:
         return not any(f.severity == ERROR for f in self.findings)
 
+    def groups(self) -> list[dict]:
+        """One entry per group of ``GROUPS``: ``key``, ``title``, ``status`` (error,
+        warning, ok, or skipped when its check did not run) and its findings. The slicer
+        group is left out when the part was not sliced."""
+        out = []
+        for key, title in GROUPS:
+            mine = [f for f in self.findings if f.group == key]
+            if key == "slicer" and not mine:
+                continue
+            if key in ("walls", "floors", "details") and self.wall is None:
+                status = SKIPPED
+            elif any(f.severity == ERROR for f in mine):
+                status = ERROR
+            elif any(f.severity == WARNING for f in mine):
+                status = WARNING
+            else:
+                status = OK
+            out.append({"key": key, "title": title, "status": status, "findings": mine})
+        return out
+
     def to_dict(self) -> dict:
         return {"ok": self.ok, "profile": self.profile.name, "size_mm": self.size_mm,
+                "groups": {g["key"]: {"status": g["status"],
+                                      "findings": [f.__dict__ for f in g["findings"]]}
+                           for g in self.groups()},
                 "findings": [f.__dict__ for f in self.findings],
                 "manifold": self.manifold.to_dict(), "overhang": self.overhang.to_dict(),
                 "wall": self.wall.to_dict() if self.wall else None, "pose": self.pose}

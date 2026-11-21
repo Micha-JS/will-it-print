@@ -13,7 +13,9 @@ import numpy as np
 
 from .lint import (
     ERROR,
+    OK,
     SHOWN_SPOTS,
+    SKIPPED,
     WARNING,
     Report,
     pose_text,
@@ -138,6 +140,18 @@ def card(mesh: Mesh, r: Report, path: str, *, title: str | None = None,
     if n_warn:
         sub.append(f"{n_warn} should fix")
     fig.text(0.03, 0.895, "  ·  ".join(sub), fontsize=10.5, color="0.35")
+
+    # one chip per group: its title in the colour of its worst finding
+    chip = {ERROR: _RED * 0.85, WARNING: _AMBER * 0.9, OK: _GREEN, SKIPPED: np.full(3, 0.6)}
+    x = 0.44
+    for g in r.groups():
+        label = g["title"] + (" (not checked)" if g["status"] == SKIPPED else "")
+        t = fig.text(x, 0.885, label, fontsize=9.5, color="white", fontweight="bold",
+                     va="center", bbox={"boxstyle": "round,pad=0.35", "fc": chip[g["status"]],
+                                        "ec": "none"})
+        fig.canvas.draw()
+        box = t.get_window_extent().transformed(fig.transFigure.inverted())
+        x = box.x1 + 0.012
 
     x0, y = 0.44, 0.80
     cx = {"title": 0.03, "measured": 0.19, "limit": 0.30, "fix": 0.385}

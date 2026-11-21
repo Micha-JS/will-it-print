@@ -18,38 +18,50 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from . import __version__, profiles
-from .lint import ERROR, WARNING, Report, lint, to_fix_spots
+from .lint import ERROR, OK, SKIPPED, WARNING, Report, lint, to_fix_spots
 from .mesh import read_parts
 
-_MARK = {ERROR: "✗", WARNING: "!", "info": "·"}
+_MARK = {ERROR: "✗", WARNING: "!", "info": "·", OK: "✓", SKIPPED: "-"}
 
 
-def _print(path: str, r: Report) -> None:
+def _summary(r: Report) -> dict[str, str]:
+    """The numbers line of each group."""
     m, o, w = r.manifold, r.overhang, r.wall
-    print(f"{path}  ({r.profile.name}: {r.profile.printer}, {r.profile.material})")
-    print(f"  size        {' × '.join(f'{x:.1f}' for x in r.size_mm)} mm, "
-          f"{m.triangles} triangles, volume {m.volume_mm3 / 1000:.1f} cm³")
-    print(f"  watertight  {'yes' if m.watertight else 'NO'}"
-          f"  (open {m.open_edges}, overshared {m.overshared_edges}, flipped {m.flipped_edges},"
-          f" shells {m.shells})")
+    out = {"closed": f"{'yes' if m.watertight else 'NO'} (open {m.open_edges}, overshared "
+                     f"{m.overshared_edges}, flipped {m.flipped_edges}, shells {m.shells})"}
+    if w is not None:
+        def _mm(v):
+            return f"none under {w.max_mm:.1f} mm" if v is None else f"{v:.2f} mm"
+        out["walls"] = f"thinnest {_mm(w.min_mm['wall'])}"
+        out["floors"] = f"thinnest {_mm(w.min_mm['skin'])}"
+        out["details"] = f"thinnest tip {_mm(w.min_mm['edge'])}"
+    else:
+        out["walls"] = out["floors"] = out["details"] = "not checked (--no-wall)"
     bands = o.bands_deg
     labels = [f"<={bands[0]:g}°"] + [f"{a:g}-{b:g}°" for a, b in zip(bands, bands[1:])] \
         + [f">{bands[-1]:g}°"]
     share = "  ".join(f"{lab} {100 * a / o.down_area_mm2:.1f}%" if o.down_area_mm2 else f"{lab} -"
                       for lab, a in zip(labels, o.band_area_mm2))
     spots = len(to_fix_spots(o, r.profile)[0])
-    print(f"  overhang    {share}  (bed {o.bed_area_mm2:.0f} mm², {spots} spot(s) to fix)")
+    over = f"{share}; {spots} spot(s) to fix"
     if o.bridges:
-        print(f"  bridges     {len(o.bridges)}, longest {o.bridges[0].span_mm:.1f} mm "
-              f"(limit {o.bridge_max_mm:g} mm), {o.bridged_area_mm2:.0f} mm² taken out of the "
-              "overhang")
-    if w is not None:
-        def _mm(v):
-            return f"> {w.max_mm:.1f} mm" if v is None else f"{v:.2f} mm"
-        print(f"  thinnest    wall {_mm(w.min_mm['wall'])}, floor/roof {_mm(w.min_mm['skin'])}"
-              f", edges {_mm(w.min_mm['edge'])}")
-    for f in r.findings:
-        print(f"  {_MARK.get(f.severity, '?')} {f.severity:7s} {f.check:8s} {f.message}")
+        over += (f"; {len(o.bridges)} bridge(s), longest {o.bridges[0].span_mm:.1f} mm "
+                 f"(limit {o.bridge_max_mm:g} mm)")
+    out["overhang"] = over
+    out["plate"] = (f"{' × '.join(f'{x:.1f}' for x in r.size_mm)} mm, "
+                    f"{o.bed_area_mm2:.0f} mm² on the bed")
+    return out
+
+
+def _print(path: str, r: Report) -> None:
+    m = r.manifold
+    print(f"{path}  ({r.profile.name}: {r.profile.printer}, {r.profile.material})")
+    print(f"  {m.triangles} triangles, volume {m.volume_mm3 / 1000:.1f} cm³")
+    summary = _summary(r)
+    for g in r.groups():
+        print(f"  {_MARK[g['status']]} {g['title']:20s} {summary.get(g['key'], '')}")
+        for f in g["findings"]:
+            print(f"      {_MARK.get(f.severity, '?')} {f.message}")
     print(f"  => {'OK' if r.ok else 'FAIL'}")
 
 
