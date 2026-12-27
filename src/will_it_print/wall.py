@@ -94,35 +94,75 @@ class WallResult:
 
 
 def refine(tris: np.ndarray, max_edge: float) -> np.ndarray:
-    """Split triangles at the midpoint of their longest edge until no edge exceeds
-    ``max_edge``. The surface and the winding are unchanged."""
+    """Split triangles until no edge exceeds ``max_edge``. The surface and the winding are
+    unchanged."""
     return refine_tracked(tris, max_edge)[0]
 
 
 def refine_tracked(tris: np.ndarray, max_edge: float) -> tuple[np.ndarray, np.ndarray]:
     """``refine``, plus for every small triangle the index of the input triangle it came
-    from."""
+    from.
+
+    A triangle is halved at its longest edge, except where it is narrow. Halving a needle (a
+    round wall in an STL is made of them, as long as the part is high) leaves a needle AND a
+    flat triangle just as long, so the pieces triple with every halving: a sleeve of 2016
+    triangles became 1.1 million (2026-12-27). A needle is cut across into strips instead,
+    and a flat triangle at the foot of its height, which makes two needles."""
     done, parents = [], []
     cur, par = tris, np.arange(len(tris))
+    narrow = 0.5 * max_edge
     while len(cur):
-        e = np.stack([np.linalg.norm(cur[:, 1] - cur[:, 0], axis=1),
-                      np.linalg.norm(cur[:, 2] - cur[:, 1], axis=1),
-                      np.linalg.norm(cur[:, 0] - cur[:, 2], axis=1)], axis=1)
-        long = e.max(axis=1) > max_edge
-        done.append(cur[~long])
-        parents.append(par[~long])
-        cur, par, k = cur[long], par[long], e[long].argmax(axis=1)
+        e = np.linalg.norm(cur[:, [1, 2, 0]] - cur, axis=2)      # edge i runs from i to i+1
+        longest = e.max(axis=1)
+        fits = longest <= max_edge
+        needle = ~fits & (e.min(axis=1) <= narrow)
+        rest = ~fits & ~needle
+        done.append(cur[fits])
+        parents.append(par[fits])
+        if needle.any():
+            strips, of = _cut_needles(cur[needle], e[needle], max_edge)
+            done.append(strips)
+            parents.append(par[needle][of])
+        cur, par, e, longest = cur[rest], par[rest], e[rest], longest[rest]
         if not len(cur):
             break
-        order = np.stack([k, (k + 1) % 3, (k + 2) % 3], axis=1)
-        r = np.take_along_axis(cur, order[:, :, None], axis=1)   # longest edge is r0-r1
-        m = 0.5 * (r[:, 0] + r[:, 1])
+        r = _rolled(cur, e.argmax(axis=1))                       # longest edge is r0-r1
+        along = _dot(r[:, 2] - r[:, 0], r[:, 1] - r[:, 0]) / longest ** 2
+        height = np.linalg.norm(r[:, 2] - r[:, 0] - along[:, None] * (r[:, 1] - r[:, 0]), axis=1)
+        at = np.where(height <= narrow, along, 0.5)[:, None]
+        m = r[:, 0] + at * (r[:, 1] - r[:, 0])
         cur = np.concatenate([np.stack([r[:, 0], m, r[:, 2]], axis=1),
                               np.stack([m, r[:, 1], r[:, 2]], axis=1)])
         par = np.concatenate([par, par])
     if not done:
         return tris[:0], np.zeros(0, dtype=int)
     return np.concatenate(done), np.concatenate(parents)
+
+
+def _rolled(tris: np.ndarray, first: np.ndarray) -> np.ndarray:
+    """Each triangle with corner ``first[i]`` in front, same winding."""
+    order = np.stack([first, (first + 1) % 3, (first + 2) % 3], axis=1)
+    return np.take_along_axis(tris, order[:, :, None], axis=1)
+
+
+def _cut_needles(tris: np.ndarray, e: np.ndarray,
+                 max_edge: float) -> tuple[np.ndarray, np.ndarray]:
+    """Cut triangles with one short edge (at most half of ``max_edge``) across, parallel to
+    that edge: a tip and strips of two triangles each. Returns them and, for each, the index
+    of its needle."""
+    r = _rolled(tris, e.argmin(axis=1))                          # short edge b-c, tip a
+    b, c, a = r[:, 0], r[:, 1], r[:, 2]
+    # a strip's diagonal is at most its length plus its width
+    n = np.ceil(e.max(axis=1) / (max_edge - e.min(axis=1))).astype(int)
+    of = np.repeat(np.arange(len(tris)), n)
+    i = np.arange(len(of)) - np.repeat(np.cumsum(n) - n, n)      # 0 .. n-1 from the tip
+    lo, hi = (i / n[of])[:, None], ((i + 1) / n[of])[:, None]
+    a, ab, ac = a[of], (b - a)[of], (c - a)[of]
+    b0, c0, b1, c1 = a + lo * ab, a + lo * ac, a + hi * ab, a + hi * ac
+    strip = i > 0
+    return (np.concatenate([np.stack([b0, b1, c1], axis=1),
+                            np.stack([b0, c1, c0], axis=1)[strip]]),
+            np.concatenate([of, of[strip]]))
 
 
 def _dot(u: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -186,7 +226,9 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
     reach = max_mm + resolution      # a triangle's points lie within its longest edge of p
     s = 2.0 * reach
     radius = math.sqrt(reach ** 2 + s ** 2 * (2.0 - 2.0 * FACE_OPPOSITION))
-    tree = cKDTree(np.hstack([p, s * n]))
+    # Plain midpoint splits: on flat faces and round walls thousands of points share a
+    # coordinate, and scipy's default (balanced, compact) tree answers up to 4x slower there.
+    tree = cKDTree(np.hstack([p, s * n]), balanced_tree=False, compact_nodes=False)
     thick = np.full(len(p), np.inf)
     foot = np.zeros_like(p)
     foot_n = np.zeros_like(p)

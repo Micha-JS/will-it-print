@@ -305,6 +305,31 @@ def test_refine_keeps_area_and_winding():
         np.einsum("ij,ij->i", f[:, 0], np.cross(f[:, 1], f[:, 2])).sum() / 6.0)
 
 
+@pytest.mark.parametrize("tri", [
+    [(0, 0, 0), (0.1, 0, 0), (0, 0, 40)],            # needle: a strip of a round wall
+    [(0, 0, 0), (40, 0, 0), (20, 0.1, 0)],           # flat: two needles end to end
+    [(0, 0, 0), (40, 0, 0), (39.8, 0.1, 0)],         # flat, with one short edge
+    [(0, 0, 0), (40, 0, 0), (13, 25, 0)],            # nothing special
+])
+@pytest.mark.parametrize("first", [0, 1, 2])
+def test_refine_cuts_narrow_triangles_into_few_pieces(tri, first):
+    t = np.roll(np.array([tri], float), first, axis=1)
+    f = refine(t, 1.0)
+    cross = np.cross(f[:, 1] - f[:, 0], f[:, 2] - f[:, 0])
+    whole = np.cross(t[0, 1] - t[0, 0], t[0, 2] - t[0, 0])
+    assert np.linalg.norm(np.roll(f, -1, axis=1) - f, axis=2).max() <= 1.0 + 1e-9
+    assert (cross @ whole > 0).all()                                  # winding
+    assert cross.sum(axis=0) == pytest.approx(whole)                  # area
+    # halving alone made 729 pieces of the needle
+    assert len(f) <= 200 + 8 * np.linalg.norm(whole) / 2
+
+
+def test_high_round_wall_stays_cheap_and_exact():
+    r = check_wall(shapes.tube(r_out=11.0, wall=1.5, height=40.0, segments=360))
+    assert r.samples < 200_000                                        # was over a million
+    assert r.min_wall_mm == pytest.approx(1.5, abs=0.01)
+
+
 def test_closest_points_regions():
     a, b, c = np.array([[0, 0, 0.]]), np.array([[1, 0, 0.]]), np.array([[0, 1, 0.]])
     cases = {(0.2, 0.2, 5): (0.2, 0.2, 0), (-1, -1, 0): (0, 0, 0), (2, -1, 0): (1, 0, 0),
