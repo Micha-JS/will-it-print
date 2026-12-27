@@ -3,7 +3,7 @@
 Newest first. While the version starts with 0, a minor release may change limits, profile
 fields or the JSON output; it says so under "Changed".
 
-## 0.4.2 (not released yet)
+## 0.4.2 (2026-12-27)
 
 ### Changed
 

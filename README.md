@@ -38,6 +38,8 @@ with its numbers, its findings below it; the card shows them as a row of coloure
 
 ```bash
 pip install "will-it-print[plot]"
+# or straight from GitHub:
+pip install "will-it-print[plot] @ git+https://github.com/Micha-JS/will-it-print"
 ```
 
 Python 3.11 or newer. The checks need only `numpy` and `scipy`; `[plot]` adds `matplotlib`
