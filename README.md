@@ -28,20 +28,21 @@ Fine details, Overhangs & bridges, Plate. Each gets ✓ (fine), ! (should fix) o
 with its numbers, its findings below it; the card shows them as a row of coloured chips and
 `--json` under `groups`.
 
-![Report card of a demo pot: the thin wall circled in red, the lip in amber](docs/demo.png)
+![Report card of a demo pot: the thin wall circled in red, the lip in amber](https://raw.githubusercontent.com/Micha-JS/will-it-print/main/docs/demo.png)
 
 ### What it finds, and what to do
 
-![Six small parts, each with one problem circled: ledge, steep overhang, round hole lying flat, rounded bottom edge, long bridge, thin wall](docs/gallery.png)
+![Six small parts, each with one problem circled: ledge, steep overhang, round hole lying flat, rounded bottom edge, long bridge, thin wall](https://raw.githubusercontent.com/Micha-JS/will-it-print/main/docs/gallery.png)
 
 ## Install
 
 ```bash
-pip install "will-it-print[plot] @ git+https://github.com/Micha-JS/will-it-print@v0.4.1"
+pip install "will-it-print[plot]"
 ```
 
 Python 3.11 or newer. The checks need only `numpy` and `scipy`; `[plot]` adds `matplotlib`
-for the report card.
+for the report card. What changed between versions is in the
+[changelog](https://github.com/Micha-JS/will-it-print/blob/main/CHANGELOG.md).
 
 ## Use it
 
@@ -91,9 +92,9 @@ for name, mesh in read_parts("plate.3mf"):        # an STL gives one part
 | **Size and bed** | Does it fit, will it stick? | Bounding box against the build volume; area touching the bed. |
 
 How the wall check tells a wall from a hole, a corner or a chamfer is explained at the top of
-[`wall.py`](src/will_it_print/wall.py); the overhang convention at the top of
-[`overhang.py`](src/will_it_print/overhang.py); how a bridge is told from a ledge at the top
-of [`bridge.py`](src/will_it_print/bridge.py).
+[`wall.py`](https://github.com/Micha-JS/will-it-print/blob/main/src/will_it_print/wall.py); the overhang convention at the top of
+[`overhang.py`](https://github.com/Micha-JS/will-it-print/blob/main/src/will_it_print/overhang.py); how a bridge is told from a ledge at the top
+of [`bridge.py`](https://github.com/Micha-JS/will-it-print/blob/main/src/will_it_print/bridge.py).
 
 ## Profiles
 
@@ -108,7 +109,7 @@ A profile is a few numbers in a TOML file. Two come built in:
 | overhang spots smaller than this are only listed | 2 mm² | 2 mm² |
 | build volume | not checked | 256 × 256 × 256 mm |
 
-Copy one from [`src/will_it_print/profiles/`](src/will_it_print/profiles/), change the numbers
+Copy one from [`src/will_it_print/profiles/`](https://github.com/Micha-JS/will-it-print/tree/main/src/will_it_print/profiles), change the numbers
 to your printer and material, and pass the file with `--profile`.
 
 ### What the part is for
@@ -140,7 +141,7 @@ support would add, and anything Bambu Studio warns about ("floating cantilever")
 Studio cannot slice the part at all, that is an error. Set `WIP_BAMBU` if it is not in its
 usual place. The numbers are Bambu's estimate with those presets: good for comparing
 parts, not a promise to the minute. How the command line is driven, and its pitfalls, is
-written at the top of [`slicer.py`](src/will_it_print/slicer.py).
+written at the top of [`slicer.py`](https://github.com/Micha-JS/will-it-print/blob/main/src/will_it_print/slicer.py).
 
 ## What it does not do (yet)
 

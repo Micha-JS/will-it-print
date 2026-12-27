@@ -1,24 +1,36 @@
 [project]
 name = "will-it-print"
-version = "0.4.1"
-description = "Will it print? FDM lint: check STL meshes before you slice — watertight, walls, overhangs."
+version = "0.4.2"
+description = "Will it print? FDM lint: check STL and 3MF meshes before you slice — watertight, walls, overhangs."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Micha-JS" }]
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
 ]
-keywords = ["3d-printing", "fdm", "stl", "lint", "mesh", "overhang", "wall-thickness"]
+keywords = ["3d-printing", "fdm", "stl", "3mf", "lint", "mesh", "overhang", "wall-thickness"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Manufacturing",
+    "Environment :: Console",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering",
 ]
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.7"]
+
+[project.urls]
+Homepage = "https://github.com/Micha-JS/will-it-print"
+Issues = "https://github.com/Micha-JS/will-it-print/issues"
+Changelog = "https://github.com/Micha-JS/will-it-print/blob/main/CHANGELOG.md"
 
 [project.scripts]
 will-it-print = "will_it_print.cli:main"
