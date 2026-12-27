@@ -33,7 +33,7 @@ SCENES = [
     ("Bridge too long", lambda: shapes.bridge_block(span=70, depth=15, height=12), (-25, -60),
      "longer than the profile\nallows (P1S: 58 mm)", "a pillar in the middle,\nor an arch"),
     ("Wall too thin", lambda: shapes.tube(r_out=12, wall=0.8, height=18, segments=64),
-     (25, -60), "thinner than the\nnozzle can lay", "thicken to the\nprofile minimum"),
+     (25, -60), "fewer than the 3 lines\nwatertight needs", "thicken to the\nprofile minimum"),
 ]
 
 

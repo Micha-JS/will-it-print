@@ -4,6 +4,9 @@
 you wait four hours, before the print fails — whether the part is watertight, whether its
 walls are thick enough to extrude, and where it hangs out over thin air.
 
+**Alpha.** The tests check that it measures geometry correctly. Not every limit is proven on
+real prints yet; [the table below](#what-the-part-is-for) says where the numbers come from.
+
 ```console
 $ will-it-print demo_pot_thin.stl --profile p1s-petg --use watertight
 demo_pot_thin.stl  (p1s-petg: Bambu Lab P1S, PETG)
@@ -147,6 +150,8 @@ written at the top of [`slicer.py`](https://github.com/Micha-JS/will-it-print/bl
 
 ## What it does not do (yet)
 
+- **Judge strength by print direction.** A part is weaker across its layers than along them.
+  It does not work that out, not even with `--use load`.
 - **Replace your slicer.** It tells you what to fix before you open it; `--slice` only
   asks Bambu Studio for its numbers.
 - **Other formats.** STL (binary and ASCII) and 3MF only. From a 3MF it reads the shapes
