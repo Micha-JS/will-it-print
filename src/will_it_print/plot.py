@@ -13,6 +13,7 @@ import numpy as np
 
 from .lint import (
     ERROR,
+    MIN_BED_MM2,
     OK,
     SHOWN_SPOTS,
     SKIPPED,
@@ -26,8 +27,10 @@ from .lint import (
     to_fix_spots,
 )
 from .mesh import Mesh
+from .overhang import BED_EPS_MM
 
 SHOWN_ROWS = 6          # table rows on the card; the rest are counted below it
+ROW_H = 0.1             # height of a row, in figure heights: three lines of text fit
 
 _GREY = np.array((0.80, 0.80, 0.78))
 _RED = np.array((0.86, 0.16, 0.13))
@@ -43,7 +46,7 @@ KIND_FIX = {"ledge": "45° chamfer under it, or a pillar at its end → a bridge
             "hole": "give it a teardrop top (a 45° point)",
             "rounded": "a 45° chamfer under it, or support",
             "foot": "a 45° chamfer instead of the rounding"}
-_OTHER_TITLE = {"manifold": "Mesh not clean", "size": "Size", "bed": "Bed contact",
+_OTHER_TITLE = {"manifold": "Mesh not clean", "size": "Size",
                 "overhang": "More overhang spots", "bridge": "More long bridges",
                 "slender": "More slender parts", "slice": "The slicer says"}
 
@@ -63,8 +66,8 @@ class Problem:
 
 def problems(mesh: Mesh, r: Report) -> list[Problem]:
     """What the card shows, errors first: thin walls and floors, overhang spots and long
-    bridges with their place on the part, then the findings that have no place (mesh,
-    size, bed)."""
+    bridges with their place on the part, too little on the bed, then the findings that
+    have no place (mesh, size, slicer)."""
     prof, ovh, wal = r.profile, r.overhang, r.wall
     rows: list[Problem] = []
     cen = mesh.tris.mean(axis=1)
@@ -127,8 +130,20 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
                                 "a pillar in the middle, or an arch", tris=long,
                                 points=np.array([b.at_mm])))
 
+    if ovh.bed_area_mm2 < MIN_BED_MM2:
+        z = mesh.tris[:, :, 2]
+        flat = (z.max(axis=1) <= z.min() + BED_EPS_MM) & (mesh.normals[:, 2] < 0)
+        none = ovh.bed_area_mm2 <= 0
+        rows.append(Problem(ERROR if none else WARNING, "Bed contact",
+                            "none" if none else f"{ovh.bed_area_mm2:.1f} mm²",
+                            f"min {MIN_BED_MM2:g} mm²",
+                            "a flat bottom face, or turn the part" if none
+                            else "a brim, or turn the part", tris=flat,
+                            points=cen[flat] if flat.any()
+                            else mesh.tris.reshape(-1, 3)[[z.argmin()]]))
+
     for f in r.findings:
-        placeless = (f.check in ("manifold", "size", "bed", "slice")
+        placeless = (f.check in ("manifold", "size", "slice")
                      or f.message.startswith("..."))
         if f.severity in _SEV and placeless:
             rows.append(Problem(f.severity, _OTHER_TITLE.get(f.check, "Other"), fix=f.message))
@@ -182,7 +197,7 @@ def card(mesh: Mesh, r: Report, path: str, *, title: str | None = None,
     y -= 0.02
     fig.add_artist(plt.Line2D([x0, 0.985], [y, y], color="0.75", lw=1))
     for n, p in enumerate(shown):
-        y -= 0.075
+        y -= ROW_H / 2
         c = _SEV[p.severity] * 0.8
         fig.text(x0 + 0.006, y, str(n + 1), fontsize=12, fontweight="bold", color="white",
                  va="center", ha="center",
@@ -192,17 +207,19 @@ def card(mesh: Mesh, r: Report, path: str, *, title: str | None = None,
         fig.text(x0 + cx["measured"], y, p.measured, fontsize=11, va="center", color=c)
         fig.text(x0 + cx["limit"], y, "\n".join(textwrap.wrap(p.limit, 13)), fontsize=10.5,
                  va="center", color="0.4")
-        fig.text(x0 + cx["fix"], y, "\n".join(textwrap.wrap(p.fix, 25)[:3]), fontsize=10.5,
-                 va="center", linespacing=1.3)
-        y -= 0.03
+        # a finding without numbers (a broken mesh, the slicer) has those columns for its text
+        col, width = ("fix", 25) if p.measured or p.limit else ("measured", 55)
+        fig.text(x0 + cx[col], y, "\n".join(_wrap(p.fix, width)), fontsize=10.5,
+                 va="center", linespacing=1.2)
+        y -= ROW_H / 2
         fig.add_artist(plt.Line2D([x0, 0.985], [y, y], color="0.9", lw=0.8))
     if len(rows) > len(shown):
-        fig.text(x0, y - 0.04, f"+ {len(rows) - len(shown)} more: see the text report",
+        fig.text(x0, y - 0.03, f"+ {len(rows) - len(shown)} more: see the text report",
                  fontsize=10.5, color="0.35")
     if not rows:
         fig.text(x0, y - 0.08, "Nothing to fix.", fontsize=13)
     if r.pose:
-        fig.text(x0, 0.13, f"Tip: {pose_text(r.pose)}.", fontsize=11, color=_GREEN,
+        fig.text(x0, 0.105, f"Tip: {pose_text(r.pose)}.", fontsize=11, color=_GREEN,
                  fontweight="bold")
     fig.text(x0, 0.06, "red = must fix  ·  amber = should fix  ·  grey = fine",
              fontsize=9.5, color="0.45")
@@ -263,6 +280,11 @@ def draw_part(fig, rect, mesh: Mesh, r: Report, rows: list[Problem], *,
                      fontweight="bold", color="white", ha="center", va="center",
                      bbox={"boxstyle": "circle,pad=0.25", "fc": c, "ec": "white", "lw": 1.2})
     return ax
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    """At most three lines; an … says that there was more."""
+    return textwrap.wrap(text, width, max_lines=3, placeholder=" …")
 
 
 def _pyplot():

@@ -75,7 +75,17 @@ def _print(path: str, r: Report) -> None:
         print(f"  {_MARK[g['status']]} {g['title']:20s} {summary.get(g['key'], '')}")
         for f in g["findings"]:
             print(f"      {_MARK.get(f.severity, '?')} {f.message}")
-    print(f"  => {'OK' if r.ok else 'FAIL'}")
+    print(f"  => {_verdict(r)}")
+
+
+def _verdict(r: Report) -> str:
+    """``OK``, ``OK, 2 warnings`` or ``FAIL, 1 error, 1 warning``: a warning does not fail."""
+    out = ["OK" if r.ok else "FAIL"]
+    for sev in (ERROR, WARNING):
+        n = sum(f.severity == sev for f in r.findings)
+        if n:
+            out.append(f"{n} {sev}{'s' if n > 1 else ''}")
+    return ", ".join(out)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -45,6 +45,7 @@ KINDS = {
 }
 CURVED_SPREAD_DEG = 15.0    # a spot whose tilt varies more than this may be a curve
 AXIS_TOLERANCE = 0.2        # |n · axis| for every normal, for a curve round that axis
+BED_EPS_MM = 0.02           # a triangle within this of the lowest point is on the bed
 FOOT_MM = 0.5               # a rounded spot starting this close to the bed is a foot
 
 
@@ -102,7 +103,7 @@ class OverhangResult:
 
 def check_overhang(mesh: Mesh, max_angle_deg: float = 45.0, *,
                    bands_deg: tuple[float, ...] | None = None,
-                   bed_eps: float = 0.02, bridge_max_mm: float | None = None,
+                   bed_eps: float = BED_EPS_MM, bridge_max_mm: float | None = None,
                    resolution: float = 1.0) -> OverhangResult:
     """``bridge_max_mm`` turns on the bridge search (``resolution``: its sample size)."""
     bands = sorted(bands_deg) if bands_deg else [max_angle_deg, max_angle_deg + 10.0]

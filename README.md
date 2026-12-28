@@ -19,7 +19,7 @@ demo_pot_thin.stl  (p1s-petg: Bambu Lab P1S, PETG)
   ! Overhangs & bridges  <=45° 92.1%  45-55° 0.0%  >55° 7.9%; 1 spot(s) to fix
       ! spot 1: 1342 mm² steeper than 45° at (-33.7 × -36.0 × 56.5), steepest 69°: leans out at 69°, 4.0 mm: make it 45° or steeper, or a 45° chamfer under it
   ✓ Plate                104.0 × 104.0 × 60.0 mm, 5025 mm² on the bed
-  => FAIL
+  => FAIL, 1 error, 1 warning
 ```
 
 With `--png` it draws a report card: the part in grey, and only what needs fixing in colour,
@@ -40,7 +40,8 @@ with its numbers, its findings below it; the card shows them as a row of coloure
 ## Install
 
 ```bash
-pip install "will-it-print[plot]"
+uv tool install "will-it-print[plot]"     # as a command, with uv
+pip install "will-it-print[plot]"         # or into an environment, with pip
 # or straight from GitHub:
 pip install "will-it-print[plot] @ git+https://github.com/Micha-JS/will-it-print"
 ```

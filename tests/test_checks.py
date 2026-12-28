@@ -471,6 +471,36 @@ def test_card_has_a_row_for_a_long_bridge_and_a_broken_mesh():
     assert any(p.title == "Mesh not clean" and p.points is None for p in rows)
 
 
+def test_card_shows_where_and_how_much_too_little_is_on_the_bed():
+    from will_it_print.plot import problems
+    prof = profiles.load("p1s-petg")
+    bar = shapes.box((4.0, 4.0, 20.0))
+    row, = [p for p in problems(bar, lint(bar, prof)) if p.title == "Bed contact"]
+    assert (row.severity, row.measured, row.limit) == ("warning", "16.0 mm²", "min 25 mm²")
+    assert row.points[:, 2] == pytest.approx(bar.bounds[0][2])
+    tip = Mesh(np.array([[0, 0, 0], [10, 0, 10], [0, 10, 10]], float)[None])
+    row, = [p for p in problems(tip, lint(tip, prof, wall=False)) if p.title == "Bed contact"]
+    assert (row.severity, row.measured) == ("error", "none")
+    assert row.points.tolist() == [[0, 0, 0]]
+
+
+def test_card_text_that_is_cut_says_so():
+    from will_it_print.plot import _wrap
+    assert _wrap("a brim, or turn the part", 25) == ["a brim, or turn the part"]
+    cut = _wrap("word " * 40, 25)
+    assert len(cut) == 3 and cut[-1].endswith("…") and max(map(len, cut)) <= 25
+
+
+def test_cli_counts_errors_and_warnings_in_the_last_line(tmp_path, capsys):
+    from will_it_print.cli import main
+    for name, mesh, code, last in (
+            ("sound", shapes.tube(r_out=10, wall=2.0), 0, "=> OK"),
+            ("bar", shapes.box((4.0, 4.0, 20.0)), 0, "=> OK, 1 warning")):
+        write_stl(mesh, tmp_path / f"{name}.stl")
+        assert main([str(tmp_path / f"{name}.stl"), "--profile", "p1s-petg"]) == code
+        assert capsys.readouterr().out.splitlines()[-1].strip() == last
+
+
 # --- another side ------------------------------------------------------------------------
 
 def test_turn_keeps_the_shape_and_sets_it_on_the_bed():

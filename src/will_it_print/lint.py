@@ -192,7 +192,7 @@ def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
     if ovh.bed_area_mm2 <= 0:
         add(Finding(ERROR, "bed", "nothing lies flat on the bed: the part needs a flat "
                     "bottom face, or a different orientation"))
-    elif ovh.bed_area_mm2 < 25.0:
+    elif ovh.bed_area_mm2 < MIN_BED_MM2:
         add(Finding(WARNING, "bed", f"only {ovh.bed_area_mm2:.1f} mm² on the bed: poor "
                     "adhesion, consider a brim or another orientation"))
 
@@ -324,6 +324,7 @@ def layers_held(t: float, profile: Profile) -> int:
     return int((t + LIMIT_TOL_MM) / profile.layer_height_mm)
 
 
+MIN_BED_MM2 = 25.0    # less than this on the bed holds poorly
 SHORT_LINES = 2.0     # a spot sticking out no more than this many lines prints as is
 SMALL_HOLE_MM = 8.0   # a round hole lying flat up to this diameter prints as is
 # A spot at most this much steeper than the profile's limit prints, only rougher: the old

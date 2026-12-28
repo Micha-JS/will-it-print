@@ -3,6 +3,20 @@
 Newest first. While the version starts with 0, a minor release may change limits, profile
 fields or the JSON output; it says so under "Changed".
 
+## 0.4.3 (2026-12-28)
+
+### Changed
+
+- The last line of the text report counts what was found: `=> OK, 2 warnings`. Exit codes
+  are the same: warnings alone still give `0`.
+
+### Fixed
+
+- Report card: the advice no longer runs over the row lines, and text that is too long ends
+  in `…` instead of stopping mid-sentence.
+- Report card: a part with too little on the bed now shows how much, the 25 mm² it should
+  have, and a ring at its foot.
+
 ## 0.4.2 (2026-12-27)
 
 ### Changed
