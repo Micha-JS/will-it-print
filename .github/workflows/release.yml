@@ -1,0 +1,61 @@
+# Publishing a release on GitHub uploads the package to PyPI. To release:
+#   1. In a pull request: new version in pyproject.toml, src/will_it_print/__init__.py and
+#      uv.lock, and its section in CHANGELOG.md.
+#   2. After the merge: publish a GitHub release with the tag vX.Y.Z on main.
+# PyPI trusts this file and the environment "pypi" (trusted publishing), so no token is stored.
+name: release
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+          enable-cache: false
+      - name: The tag matches the version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="$(uv version --short)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match version $version in pyproject.toml"
+            exit 1
+          fi
+      - run: uv sync --locked
+      - run: uv run ruff check src tests examples
+      - run: uv run pytest -q
+      - run: uv build
+      - run: uvx twine check --strict dist/*
+      - name: The built wheel installs and reports the version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          reported="$(uvx --from dist/*.whl will-it-print --version)"
+          test "$reported" = "will-it-print ${TAG#v}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/will-it-print/
+    permissions:
+      id-token: write   # only this job may identify itself to PyPI
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
