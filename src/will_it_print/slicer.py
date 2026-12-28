@@ -187,7 +187,12 @@ def slice_part(mesh: Mesh, slicer: dict, *, process: str | None = None,
                 files.append(f)
             out = tmp / f"out-{int(on)}"
             out.mkdir()
-            runs.append(_run(exe, stl, files, out))
+            try:
+                runs.append(_run(exe, stl, files, out))
+            except SlicerError as e:
+                if not on:
+                    raise
+                runs.append(SliceRun(False, error=str(e)))      # the first run still counts
     return SliceResult(names["machine"], names["process"], names["filament"], runs[0],
                        runs[1] if support else None)
 

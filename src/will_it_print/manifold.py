@@ -7,7 +7,8 @@ membrane or a flipped patch, and the slicer has to guess — or repair it silent
 Each closed shell also has a volume of its own. A shell turned inside out (negative volume)
 is right only as the wall of a void, inside another shell; standing free it is a body facing
 the wrong way, which the sum of all volumes would hide behind a bigger, sound one. A shell
-without volume is a sheet: nothing to print.
+without volume is a sheet: nothing to print. Shells with less surface than ``SPECK_MM2`` are
+CRUMBS that a CAD program left behind: the slicer drops them, so they are only counted.
 """
 from __future__ import annotations
 
@@ -17,8 +18,11 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
+from .inside import winding_above
 from .mesh import Mesh, weld
+from .wall import SPECK_MM2
 
+OFF_MM = 1e-3           # how far off a shell to ask what is there
 SHEET_MM = 1e-3         # a closed shell thinner than this on average has no volume
 
 
@@ -33,6 +37,7 @@ class ManifoldResult:
     volume_mm3: float      # signed; negative means the whole mesh is inside out
     inverted_shells: int = 0   # closed shells facing inward that are not a void in another
     sheet_shells: int = 0      # closed shells without thickness
+    crumb_shells: int = 0      # either of the two, but too small to print anyway
 
     @property
     def watertight(self) -> bool:
@@ -63,9 +68,9 @@ def check_manifold(mesh: Mesh) -> ManifoldResult:
     n_vert = int(faces.max()) + 1 if len(faces) else 0
     if len(f):
         shell_of, shells = _labels(f, n_vert)
-        inverted, sheets = _shell_volumes(mesh.tris[~same], shell_of, shells)
+        inverted, sheets, crumbs = _shell_volumes(mesh.tris[~same], shell_of, shells)
     else:
-        shells = inverted = sheets = 0
+        shells = inverted = sheets = crumbs = 0
 
     t = mesh.tris
     volume = float(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum() / 6.0)
@@ -73,7 +78,8 @@ def check_manifold(mesh: Mesh) -> ManifoldResult:
                           open_edges=open_edges, overshared_edges=overshared,
                           flipped_edges=flipped, shells=shells, volume_mm3=volume,
                           inverted_shells=0 if open_edges or flipped else inverted,
-                          sheet_shells=0 if open_edges or flipped else sheets)
+                          sheet_shells=0 if open_edges or flipped else sheets,
+                          crumb_shells=0 if open_edges or flipped else crumbs)
 
 
 def shell_labels(mesh: Mesh) -> tuple[np.ndarray, int]:
@@ -91,39 +97,24 @@ def _labels(f: np.ndarray, n_vert: int) -> tuple[np.ndarray, int]:
     return of.ravel(), int(of.max()) + 1
 
 
-def _shell_volumes(t: np.ndarray, shell_of: np.ndarray, shells: int) -> tuple[int, int]:
-    """How many shells are inside out without being a void, and how many are sheets."""
+def _shell_volumes(t: np.ndarray, shell_of: np.ndarray, shells: int) -> tuple[int, int, int]:
+    """How many shells are inside out without being a void, how many are sheets, and how
+    many would be one or the other but are only crumbs."""
     t = t - t.reshape(-1, 3).mean(axis=0)               # small numbers, small round-off
     cr = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-    area = np.bincount(shell_of, 0.5 * np.linalg.norm(cr, axis=1), shells)
+    twice = np.linalg.norm(cr, axis=1)
+    area = np.bincount(shell_of, 0.5 * twice, shells)
     vol = np.bincount(shell_of, np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])) / 6.0,
                       shells)
     sheet = 2.0 * np.abs(vol) <= SHEET_MM * area
-    backward = np.flatnonzero((vol < 0) & ~sheet)
-    if not len(backward):
-        return 0, int(sheet.sum())
-    lo, hi = np.full((shells, 3), np.inf), np.full((shells, 3), -np.inf)
-    np.minimum.at(lo, shell_of, t.min(axis=1))
-    np.maximum.at(hi, shell_of, t.max(axis=1))
-    order = np.argsort(shell_of, kind="stable")
-    cuts = np.searchsorted(shell_of[order], np.arange(shells + 1))
-    big = np.linalg.norm(cr, axis=1)
-    free = 0
-    for s in backward:
-        mine = order[cuts[s]:cuts[s + 1]]
-        p = t[mine[np.argmax(big[mine])]].mean(axis=0)
-        homes = np.flatnonzero((lo <= p).all(axis=1) & (hi >= p).all(axis=1))
-        wind = sum(_winding(p, t[order[cuts[h]:cuts[h + 1]]]) for h in homes if h != s)
-        free += wind < 0.5
-    return int(free), int(sheet.sum())
-
-
-def _winding(p: np.ndarray, t: np.ndarray) -> float:
-    """How often the surface ``t`` goes round ``p``: 1 inside a sound body, 0 outside (the
-    solid angles of its triangles, van Oosterom and Strackee)."""
-    a, b, c = t[:, 0] - p, t[:, 1] - p, t[:, 2] - p
-    la, lb, lc = (np.linalg.norm(v, axis=1) for v in (a, b, c))
-    det = np.einsum("ij,ij->i", a, np.cross(b, c))
-    div = (la * lb * lc + np.einsum("ij,ij->i", a, b) * lc
-           + np.einsum("ij,ij->i", b, c) * la + np.einsum("ij,ij->i", c, a) * lb)
-    return float(2.0 * np.arctan2(det, div).sum() / (4.0 * np.pi))
+    free = (vol < 0) & ~sheet
+    ask = np.flatnonzero(free)
+    if len(ask):
+        # just off the largest triangle of each, on the side away from the void it would be
+        big = np.lexsort((-twice, shell_of))
+        big = big[np.searchsorted(shell_of[big], ask)]
+        p = t[big].mean(axis=1) - OFF_MM * cr[big] / twice[big, None]
+        free[ask] = winding_above(p, t) < 1
+    crumb = area < SPECK_MM2
+    return (int((free & ~crumb).sum()), int((sheet & ~crumb).sum()),
+            int(((free | sheet) & crumb).sum()))

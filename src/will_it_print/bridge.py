@@ -14,6 +14,9 @@ METHOD.
    before the ceiling layer: the edge is HELD (a tunnel wall, a pillar, the inner wall of
    a void). When it runs up, the edge is a free end (the outer face of a ledge). A
    neighbour that runs down but is itself a steep overhang does not hold: it hangs too.
+   Where the ceiling runs into another body (``bodies.py``), that body holds it when it has
+   material just below the edge; when its own underside carries on at the same height, the
+   two are one ceiling.
 3. **Every point of the patch looks for a crossing.** From small samples of the patch
    (no edge longer than ``resolution``), lines run in ``AXES`` directions to the rim on
    both sides. When both ends land on held edges, the point can be bridged along that
@@ -36,10 +39,12 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
+from .inside import Above
 from .mesh import Mesh, neighbours, weld
 from .wall import refine_tracked
 
 CEILING_TILT_DEG = 10.0     # a ceiling lies within this of horizontal
+ASIDE_MM, BELOW_MM = 0.3, 0.2   # where another body must have material to hold an edge
 AXES = 8                    # crossing directions tried, every 180° / AXES
 _TIE = 1e-7
 _STRIPS = 256               # strips across each direction in the crossing search
@@ -102,7 +107,9 @@ def find_bridges(mesh: Mesh, *, max_overhang_deg: float = 45.0, bed_eps: float =
     nb = neighbours(faces, verts)
 
     ci = np.flatnonzero(ceiling)
-    label = patches(ceiling, nb)
+    rests, joins = across_bodies(mesh, ceiling, nb, hangs)
+    joins = np.where((joins >= 0) & ceiling[joins], joins, -1)
+    label = patches(ceiling, nb, joins)
 
     bridged = np.zeros(n_tri)
     span_tri = np.full(n_tri, np.nan)
@@ -110,8 +117,8 @@ def find_bridges(mesh: Mesh, *, max_overhang_deg: float = 45.0, bed_eps: float =
     rims, patch_of = {}, np.full(n_tri, -1)
     for lab in np.unique(label[ci]):
         patch = ci[label[ci] == lab]
-        seg_a, seg_b, held = rim(patch, ceiling, nb, faces, verts, hangs,
-                                 buried=mesh.buried)
+        seg_a, seg_b, held = rim(patch, ceiling, nb, faces, verts, hangs, rests=rests,
+                                 joins=joins)
         if not len(seg_a):
             continue
         seg_a, seg_b = seg_a[:, :2], seg_b[:, :2]
@@ -149,8 +156,43 @@ def _judge(tris: np.ndarray, rim_: tuple[np.ndarray, np.ndarray, np.ndarray],
     return share, np.where(np.isfinite(worst), worst, np.nan), pts, area, span
 
 
-def patches(member: np.ndarray, nb: np.ndarray) -> np.ndarray:
-    """Label per triangle: member triangles that share an edge get the same label."""
+def across_bodies(mesh: Mesh, member: np.ndarray, nb: np.ndarray, hangs: np.ndarray
+                  ) -> tuple[np.ndarray, np.ndarray]:
+    """What the edges of the ``member`` triangles meet where they run into another body
+    (the triangle across is ``buried``). Per triangle and edge: ``rests``, whether that body
+    has material just below the edge and so holds it; ``joins``, else the triangle of
+    ``hangs`` that carries on from there, the underside of a body that is itself in the air
+    at this height, or -1."""
+    rests, joins = np.zeros(nb.shape, dtype=bool), np.full(nb.shape, -1)
+    if mesh.buried is None:
+        return rests, joins
+    i, k = np.nonzero(member[:, None] & (nb >= 0) & mesh.buried[nb])
+    if not len(i):
+        return rests, joins
+    t = mesh.tris[i]
+    r = np.arange(len(i))
+    a, b, c = t[r, k], t[r, (k + 1) % 3], t[r, (k + 2) % 3]
+    side = np.column_stack([(b - a)[:, 1], -(b - a)[:, 0]])          # level, across the edge
+    side *= -np.sign(np.einsum("ij,ij->i", side, (c - a)[:, :2]))[:, None]
+    side /= np.maximum(np.linalg.norm(side, axis=1), 1e-30)[:, None]
+    solid = Above(mesh.tris)
+    votes, meets = np.zeros(len(i), dtype=int), np.full(len(i), -1)
+    for f in (0.25, 0.75, 0.5):
+        p = a + f * (b - a)
+        p[:, :2] += ASIDE_MM * side
+        votes += solid.winding(p - [0.0, 0.0, BELOW_MM]) >= 1
+        which, z = solid.lowest(p - [0.0, 0.0, ASIDE_MM + 0.05])
+        ok = (which >= 0) & (np.abs(z - p[:, 2]) <= ASIDE_MM + 0.05)
+        ok[ok] = hangs[which[ok]]
+        meets = np.where(ok, which, meets)
+    joins[i, k] = meets
+    rests[i, k] = (votes >= 2) & (meets < 0)
+    return rests, joins
+
+
+def patches(member: np.ndarray, nb: np.ndarray, joins: np.ndarray | None = None) -> np.ndarray:
+    """Label per triangle: member triangles that share an edge, or that ``joins`` puts
+    together, get the same label."""
     n_tri = len(member)
     mi = np.flatnonzero(member)
     rows, cols = [], []
@@ -160,6 +202,10 @@ def patches(member: np.ndarray, nb: np.ndarray) -> np.ndarray:
         ok[ok] = member[u[ok]]
         rows.append(mi[ok])
         cols.append(u[ok])
+        if joins is not None:
+            ok = joins[mi, k] >= 0
+            rows.append(mi[ok])
+            cols.append(joins[mi[ok], k])
     rows, cols = np.concatenate(rows), np.concatenate(cols)
     g = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(n_tri, n_tri))
     return connected_components(g, directed=False)[1]
@@ -167,16 +213,19 @@ def patches(member: np.ndarray, nb: np.ndarray) -> np.ndarray:
 
 def rim(patch: np.ndarray, member: np.ndarray, nb: np.ndarray, faces: np.ndarray,
         verts: np.ndarray, hangs: np.ndarray, bed_z: float | None = None,
-        buried: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        rests: np.ndarray | None = None, joins: np.ndarray | None = None
+        ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The rim edges of a patch, ``(start (m, 3), end (m, 3), held (m,))``. An edge is HELD
     when the triangle across it runs down from it and does not hang itself, or (given
-    ``bed_z``) when the edge lies on the bed. It is held too where the triangle across it is
-    ``buried``: there the patch meets another body (or whatever else holds it)."""
+    ``bed_z``) when the edge lies on the bed, or when it ``rests`` on another body. Where the
+    patch ``joins`` a triangle of another body it goes on, so there is no rim."""
     z = verts[:, 2]
     seg_a, seg_b, held = [], [], []
     for k in range(3):
         u = nb[patch, k]
         edge = (u < 0) | ~member[np.maximum(u, 0)]
+        if joins is not None:
+            edge &= joins[patch, k] < 0
         if not edge.any():
             continue
         tt, uu = patch[edge], u[edge]
@@ -190,8 +239,7 @@ def rim(patch: np.ndarray, member: np.ndarray, nb: np.ndarray, faces: np.ndarray
                   else np.maximum(z[v0], z[v1]) <= bed_z + 1e-4)
         seg_a.append(verts[v0])
         seg_b.append(verts[v1])
-        meets = np.zeros(len(tt), dtype=bool) if buried is None else (uu >= 0) & buried[uu]
-        held.append((ok & runs_down) | on_bed | meets)
+        held.append((ok & runs_down) | on_bed | (False if rests is None else rests[tt, k]))
     if not seg_a:
         return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0, dtype=bool)
     return np.concatenate(seg_a), np.concatenate(seg_b), np.concatenate(held)

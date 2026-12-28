@@ -51,9 +51,10 @@ import math
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from .inside import is_buried
 from .mesh import Mesh, weld
 
 FACE_OPPOSITION = 0.866     # cos 30°
@@ -229,7 +230,7 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
     n = cr / (2.0 * area[:, None])
     p = t.mean(axis=1)
     if mesh.buried is not None:         # surfaces inside another body are not there in print
-        keep = ~is_buried(p, n, mesh.tris)
+        keep = ~mesh.buried[parent]
         t, area, parent, n, p = t[keep], area[keep], parent[keep], n[keep], p[keep]
     # Candidates come from ONE search in 6-D, position plus the normal scaled by s: each
     # triangle is stored as (q, s·n_q) and looked up as (p, -s·n_p). Its distance squared is
@@ -249,6 +250,7 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
     thick = np.full(len(p), np.inf)
     foot = np.zeros_like(p)
     foot_n = np.zeros_like(p)
+    foot_j = np.full(len(p), -1)
     for i0 in range(0, len(p), chunk):
         idx = np.arange(i0, min(i0 + chunk, len(p)))
         for shift in (0.0, *SHIFTS):
@@ -271,6 +273,7 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
             first[1:] = pi[1:] != pi[:-1]
             sel = pi[first]
             thick[sel], foot[sel], foot_n[sel] = d[first], q[first], n[qj[first]]
+            foot_j[sel] = qj[first]
             # only a list that is full can have left the true partner out
             idx = idx[~np.isfinite(thick[idx]) & hit[:, -1]]
             if shift == 0.0 and len(idx):
@@ -285,8 +288,10 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
                 behind = np.zeros(len(idx), dtype=bool)
                 for col in nb.T:
                     k = np.flatnonzero(col < len(p))
-                    depth = -_dot(p[col[k]] - p[idx[k]], n[idx[k]])
-                    behind[k] |= (depth > 0) & (depth < max_mm + 0.3 * resolution)
+                    g = p[col[k]] - p[idx[k]]
+                    # no point of a triangle is nearer than its plane
+                    behind[k] |= ((_dot(g, n[idx[k]]) < 0)
+                                  & (_dot(g, n[col[k]]) <= max_mm + LIMIT_TOL_MM))
                 idx = idx[behind]
             if not len(idx):
                 break
@@ -299,8 +304,11 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
         taper = facing > -COS_TAPER
         gone = (near & (kind[thin] == 0) & (thick[thin] < min_line - LIMIT_TOL_MM)
                 & (facing <= -math.cos(math.radians(PARALLEL_DEG))))
-        if area[thin[gone]].sum() >= SPECK_MM2:
-            near &= ~gone
+        gone = np.flatnonzero(gone)
+        if len(gone):
+            rows = thin[gone]
+            spot = _spots(mesh, p[rows], parent[rows], rows, foot_j[rows], 1.5 * resolution)
+            near[gone[np.bincount(spot, area[rows])[spot] >= SPECK_MM2]] = False
         kind[thin[near | taper]] = 2
     mins, ats, areas, totals = {}, {}, {}, {}
     for k, name in enumerate(KINDS):
@@ -319,6 +327,24 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
                       resolution_mm=resolution, edge_pad_mm=edge_pad, samples=len(p),
                       area_mm2=totals, thickness=thick, kind=kind, sample_tris=t,
                       sample_parent=parent)
+
+
+def _spots(mesh: Mesh, p: np.ndarray, parent: np.ndarray, rows: np.ndarray, foot: np.ndarray,
+           reach: float) -> np.ndarray:
+    """Which of the samples ``rows`` (at ``p``, cut from the mesh triangles ``parent``) make up
+    one spot: they lie within ``reach`` on the same triangle or on two that touch, or
+    opposite each other (``foot``: the sample across the wall)."""
+    _, faces = weld(mesh)
+    _, nb = cKDTree(p).query(p, k=9, distance_upper_bound=reach, workers=-1)
+    i, k = np.nonzero(nb < len(p))
+    j = nb[i, k]
+    fi, fj = faces[parent[i]], faces[parent[j]]
+    ok = (parent[i] == parent[j]) | (fi[:, :, None] == fj[:, None, :]).any(axis=(1, 2))
+    at = np.minimum(np.searchsorted(rows, foot), len(rows) - 1)
+    across = np.flatnonzero(rows[at] == foot)
+    i, j = np.concatenate([i[ok], across]), np.concatenate([j[ok], at[across]])
+    g = coo_matrix((np.ones(len(i)), (i, j)), shape=(len(p), len(p)))
+    return connected_components(g, directed=False)[1]
 
 
 def sharp_edges(mesh: Mesh, angle_deg: float = 30.0) -> np.ndarray:

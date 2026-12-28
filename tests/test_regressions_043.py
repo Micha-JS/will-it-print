@@ -1,4 +1,4 @@
-"""One test per finding of the review of 2026-12-28 (0.4.3), each on a shape whose right
+"""Bugs fixed in 0.4.3: one test per finding of the code review, each on a shape whose right
 answer is known by construction."""
 from __future__ import annotations
 

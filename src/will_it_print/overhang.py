@@ -39,9 +39,18 @@ from dataclasses import asdict, dataclass, field, replace
 import numpy as np
 
 from .bodies import split_mixed
-from .bridge import CEILING_TILT_DEG, Bridge, BridgeMap, find_bridges, patches, rim
+from .bridge import (
+    CEILING_TILT_DEG,
+    Bridge,
+    BridgeMap,
+    across_bodies,
+    find_bridges,
+    patches,
+    rim,
+)
+from .manifold import _labels
 from .mesh import Mesh, neighbours, weld
-from .wall import refine_tracked
+from .wall import SPECK_MM2, refine_tracked
 
 # What a spot looks like decides what fixes it. Told apart by the spot's normals:
 KINDS = {
@@ -168,13 +177,11 @@ def _bridges(mesh: Mesh, max_angle_deg: float, bed_eps: float, resolution: float
         return mesh, first
 
     def share(m: Mesh, rows: np.ndarray, origin: np.ndarray) -> np.ndarray:
-        s = (first.bridged.copy() if len(rows) == len(first.bridged) and m is mesh
-             else first.judge(m.tris[rows], origin, resolution)[0])
-        # a border that leaves less than a sample on one side is not worth a split
-        return np.where(m.areas[rows] * np.minimum(s, 1.0 - s) < 0.5 * resolution ** 2,
-                        np.round(s), s)
+        return (first.bridged.copy() if len(rows) == len(first.bridged) and m is mesh
+                else first.judge(m.tris[rows], origin, resolution)[0])
 
-    split, _, origin = split_mixed(mesh, share, resolution)
+    # a border that leaves less than half a sample on one side is not worth a split
+    split, origin = split_mixed(mesh, share, resolution, 0.25 * resolution ** 2)
     if split is mesh:
         return mesh, first
     bridged, span = first.bridged[origin], first.span_mm[origin]
@@ -210,11 +217,14 @@ def _add_tips(mesh: Mesh, islands: list[Island], island: np.ndarray, angle: np.n
                            & np.isfinite(lowest))
     if not len(start):
         return
+    shell, n_shell = _labels(faces, n_vert)
+    crumb = np.zeros(n_vert, dtype=bool)                         # too small to be printed
+    crumb[faces] = (np.bincount(shell, mesh.areas, n_shell) < SPECK_MM2)[shell][:, None]
     order = np.argsort(a, kind="stable")
     first = np.searchsorted(a[order], np.arange(n_vert + 1))
     done = np.zeros(n_vert, dtype=bool)
     for s in start[np.argsort(z[start], kind="stable")]:
-        if done[s]:
+        if done[s] or crumb[s]:
             continue
         patch, todo, tip = {int(s)}, [int(s)], True
         while todo and tip:
@@ -256,9 +266,15 @@ def _islands(mesh: Mesh, steep: np.ndarray, angle: np.ndarray, loose: np.ndarray
     t, a = mesh.tris, mesh.areas
     verts, faces = weld(mesh)
     nb = neighbours(faces, verts)
-    label = patches(steep, nb)
-    # another body, or the bridge a spot sticks out from: laid down in the same layer
-    anchor = hangs & ~steep if mesh.buried is None else mesh.buried | (hangs & ~steep)
+    # What holds a spot from the side: another body with material below, or the bridge it
+    # sticks out from, laid down in the same layer (of its own body or another).
+    rests, joins = across_bodies(mesh, steep, nb, hangs)
+    for k in range(3):
+        rests[:, k] |= steep & (nb[:, k] >= 0) & (hangs & ~steep)[nb[:, k]]
+    carried = (joins >= 0) & ~steep[joins]
+    rests |= carried
+    joins = np.where(carried, -1, joins)
+    label = patches(steep, nb, joins)
     si = np.flatnonzero(steep)
     found = []
     for lab in np.unique(label[si]):
@@ -268,7 +284,7 @@ def _islands(mesh: Mesh, steep: np.ndarray, angle: np.ndarray, loose: np.ndarray
         mid = (cen * a[spot, None]).sum(axis=0) / max(a[spot].sum(), 1e-30)
         at = cen[np.argmin(np.linalg.norm(cen - mid, axis=1))]
         seg_a, seg_b, held = rim(spot, steep, nb, faces, verts, hangs, bed_z=z_bed,
-                                 buried=anchor)
+                                 rests=rests, joins=joins)
         reach = None
         if held.any():
             small, _ = refine_tracked(t[spot], resolution)
