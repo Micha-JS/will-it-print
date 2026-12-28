@@ -22,6 +22,10 @@ MATERIAL:
 The distance is exact on the mesh (point to triangle, not point to vertex), so a coarse
 export is measured as coarse as it is: measure the file you will print.
 
+Where a narrow gap lies beside the wall (a sleeve in a ring, a print-in-place joint), the
+nearest facing surfaces are all across the gap. Points that found only such ones look again
+from a little way inside the material, deeper each time (``SHIFTS``).
+
 Only walls up to ``max_mm`` are looked for (a thick part costs nothing); a point with no
 such partner has no thin wall.
 
@@ -35,7 +39,8 @@ THREE KINDS of thin spot are told apart, because a printer makes them differentl
   30°), or anywhere the two facing surfaces open up by more than ``TAPER_DEG``: the tip of
   a taper or chamfer, a knife edge. Every chamfer runs out to zero there,
   so it is reported but never failed: the slicer simply leaves off what is narrower than a
-  line.
+  line. Except where two parallel faces stand closer than the narrowest line (``min_line``):
+  a pin or a low rib that thin is all edge, and nothing of it gets printed. That is a wall.
 
 It grew out of a slice-by-slice method that only worked for parts whose horizontal sections
 are star-shaped (vessels); the facing rules are the same, the search is now fully 3-D.
@@ -48,6 +53,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.spatial import cKDTree
 
+from .inside import is_buried
 from .mesh import Mesh, weld
 
 FACE_OPPOSITION = 0.866     # cos 30°
@@ -57,6 +63,7 @@ THROUGH = 0.5               # cos 60°
 # nearly parallel faces. Measured on a pot (2026-11-20): a mouth lip and a foot chamfer,
 # both ~23°, read 0.3 mm 0.5-1 mm from their tips — past any fixed distance from the edge.
 TAPER_DEG = 15.0
+COS_TAPER = math.cos(math.radians(TAPER_DEG))
 # A wall drawn exactly at a limit must meet it. A round wall in an STL is a polygon, so
 # its measured thickness comes out a hair under the drawn one: the 1.32 mm test cup
 # (3 lines) measured 1.318 and was warned as "1.32 mm, under the 1.32 mm" (2026-11-21).
@@ -66,6 +73,12 @@ LIMIT_TOL_MM = 0.01
 
 
 KINDS = ("wall", "skin", "edge")
+PARALLEL_DEG = 5.0      # faces within this of parallel are no tip
+# A thin spot smaller than this (mm² of surface) is only mentioned: about one line width by
+# one mm. Such a speck is where a groove runs out against a wall or a tip that slipped past
+# the edge rule (0.21 mm over 0.1 mm² on a real pot); the slicer leaves it off or fills it.
+SPECK_MM2 = 0.5
+SHIFTS = (0.05, 0.1, 0.2, 0.4, 0.8)     # x max_mm: how far inside to look from
 
 
 @dataclass(frozen=True)
@@ -201,10 +214,11 @@ def closest_points(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -
 
 def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
                max_mm: float = 3.0, resolution: float = 1.0, edge_pad: float = 0.45,
-               neighbours: int = 12, chunk: int = 50000) -> WallResult:
+               neighbours: int = 12, chunk: int = 50000, min_line: float = 0.0) -> WallResult:
     """Thinnest wall, skin and edge of ``mesh``. ``limits`` gives, per kind, named
     thresholds ({"wall": {"min": 1.2}, "skin": {"min": 0.6}}) for which the area thinner
-    than that is reported."""
+    than that is reported. Parallel faces closer than ``min_line`` are a wall even beside
+    an edge."""
     limits = limits or {}
     src = np.flatnonzero(mesh.areas > 1e-12)
     t, parent = refine_tracked(mesh.tris[src], resolution)
@@ -214,6 +228,9 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
     t, cr, area, parent = t[keep], cr[keep], area[keep], src[parent[keep]]
     n = cr / (2.0 * area[:, None])
     p = t.mean(axis=1)
+    if mesh.buried is not None:         # surfaces inside another body are not there in print
+        keep = ~is_buried(p, n, mesh.tris)
+        t, area, parent, n, p = t[keep], area[keep], parent[keep], n[keep], p[keep]
     # Candidates come from ONE search in 6-D, position plus the normal scaled by s: each
     # triangle is stored as (q, s·n_q) and looked up as (p, -s·n_p). Its distance squared is
     # |p - q|² + s²·|n_q + n_p|². A real partner is within ``reach`` and faces within 30° of
@@ -234,39 +251,56 @@ def check_wall(mesh: Mesh, limits: dict[str, dict[str, float]] | None = None, *,
     foot_n = np.zeros_like(p)
     for i0 in range(0, len(p), chunk):
         idx = np.arange(i0, min(i0 + chunk, len(p)))
-        dist, nb = tree.query(np.hstack([p[idx], -s * n[idx]]), k=neighbours,
-                              distance_upper_bound=radius, workers=-1)
-        hit = np.isfinite(dist)
-        if not hit.any():
-            continue
-        pi = np.broadcast_to(idx[:, None], nb.shape)[hit]
-        qj = nb[hit].astype(np.int64)
-        ok = _dot(n[pi], n[qj]) <= -FACE_OPPOSITION
-        pi, qj = pi[ok], qj[ok]
-        if not len(pi):
-            continue
-        q = closest_points(p[pi], t[qj, 0], t[qj, 1], t[qj, 2])
-        g = q - p[pi]
-        d = np.linalg.norm(g, axis=1)
-        ok = ((-_dot(g, n[pi]) > THROUGH * d) & (_dot(g, n[qj]) > THROUGH * d)
-              & (d <= max_mm))
-        if not ok.any():
-            continue
-        pi, d, q, qj = pi[ok], d[ok], q[ok], qj[ok]
-        order = np.lexsort((d, pi))                     # nearest partner per point first
-        pi, d, q, qj = pi[order], d[order], q[order], qj[order]
-        first = np.r_[True, pi[1:] != pi[:-1]]
-        better = d[first] < thick[pi[first]]
-        sel = pi[first][better]
-        thick[sel] = d[first][better]
-        foot[sel] = q[first][better]
-        foot_n[sel] = n[qj[first][better]]
+        for shift in (0.0, *SHIFTS):
+            dist, nb = tree.query(np.hstack([p[idx] - shift * max_mm * n[idx], -s * n[idx]]),
+                                  k=neighbours, distance_upper_bound=radius, workers=-1)
+            hit = np.isfinite(dist)
+            pi = np.broadcast_to(idx[:, None], nb.shape)[hit]
+            qj = nb[hit].astype(np.int64)
+            ok = _dot(n[pi], n[qj]) <= -FACE_OPPOSITION
+            pi, qj = pi[ok], qj[ok]
+            q = closest_points(p[pi], t[qj, 0], t[qj, 1], t[qj, 2])
+            g = q - p[pi]
+            d = np.linalg.norm(g, axis=1)
+            ok = ((-_dot(g, n[pi]) > THROUGH * d) & (_dot(g, n[qj]) > THROUGH * d)
+                  & (d <= max_mm))
+            pi, d, q, qj = pi[ok], d[ok], q[ok], qj[ok]
+            order = np.lexsort((d, pi))                     # nearest partner per point first
+            pi, d, q, qj = pi[order], d[order], q[order], qj[order]
+            first = np.ones(len(pi), dtype=bool)
+            first[1:] = pi[1:] != pi[:-1]
+            sel = pi[first]
+            thick[sel], foot[sel], foot_n[sel] = d[first], q[first], n[qj[first]]
+            # only a list that is full can have left the true partner out
+            idx = idx[~np.isfinite(thick[idx]) & hit[:, -1]]
+            if shift == 0.0 and len(idx):
+                # Is there any at all? Seen from max_mm / 2 inside, the far side of a wall
+                # up to max_mm thick is nearer than anything across a gap. One look at the
+                # nearest few says no for most.
+                half = 0.5 * max_mm
+                _, nb = tree.query(np.hstack([p[idx] - half * n[idx], -s * n[idx]]), k=4,
+                                   distance_upper_bound=math.sqrt(
+                                       (half + 0.7 * resolution) ** 2
+                                       + s ** 2 * (2.0 - 2.0 * COS_TAPER)), workers=-1)
+                behind = np.zeros(len(idx), dtype=bool)
+                for col in nb.T:
+                    k = np.flatnonzero(col < len(p))
+                    depth = -_dot(p[col[k]] - p[idx[k]], n[idx[k]])
+                    behind[k] |= (depth > 0) & (depth < max_mm + 0.3 * resolution)
+                idx = idx[behind]
+            if not len(idx):
+                break
     thick[~np.isfinite(thick)] = np.nan
     kind = np.where(np.abs(n[:, 2]) >= FACE_OPPOSITION, 1, 0)
     thin = np.flatnonzero(np.isfinite(thick))
     if len(thin):
         near = _sharp_edge_distance(mesh, p[thin], edge_pad) < edge_pad
-        taper = _dot(n[thin], foot_n[thin]) > -math.cos(math.radians(TAPER_DEG))
+        facing = _dot(n[thin], foot_n[thin])
+        taper = facing > -COS_TAPER
+        gone = (near & (kind[thin] == 0) & (thick[thin] < min_line - LIMIT_TOL_MM)
+                & (facing <= -math.cos(math.radians(PARALLEL_DEG))))
+        if area[thin[gone]].sum() >= SPECK_MM2:
+            near &= ~gone
         kind[thin[near | taper]] = 2
     mins, ats, areas, totals = {}, {}, {}, {}
     for k, name in enumerate(KINDS):

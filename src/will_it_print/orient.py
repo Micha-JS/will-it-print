@@ -7,6 +7,8 @@ now lies on the bed. What a pose is worth is judged in ``lint`` (``suggest_pose`
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 
 from .mesh import Mesh
@@ -26,4 +28,4 @@ def turn(mesh: Mesh, rotation: np.ndarray) -> Mesh:
     """``mesh`` rotated (a proper rotation keeps the winding) and set down on z = 0."""
     t = mesh.tris @ np.asarray(rotation, float).T
     t[:, :, 2] -= t[:, :, 2].min() if len(t) else 0.0
-    return Mesh(t)
+    return replace(mesh, tris=t)

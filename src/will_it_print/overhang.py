@@ -23,14 +23,23 @@ edge belong together. Each spot gets its area, its steepest angle, where it is, 
 REACH: how far it sticks out sideways (in plan view) from the nearest rim edge that is held
 from below (same rule as for bridges). A lip that hangs out 4 mm has a reach of 4 mm,
 however wide it runs round the part. ``lint`` decides which spots are too small to matter.
+A ceiling triangle that is only partly bridged is split first, so what sticks out beside a
+bridge is a spot of its own.
+
+TIPS. A wedge or cone hanging down can be steep enough everywhere and still start in the
+air: its first layer has nothing under it. Every lowest point of the surface (nothing
+lower within ``TIP_MM`` of height along it) with air below and off the bed starts in the
+air. The spot it lies in is marked ``floating``; where it lies in none, it is a spot of its
+own, of kind ``tip``.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
-from .bridge import CEILING_TILT_DEG, Bridge, find_bridges, patches, rim
+from .bodies import split_mixed
+from .bridge import CEILING_TILT_DEG, Bridge, BridgeMap, find_bridges, patches, rim
 from .mesh import Mesh, neighbours, weld
 from .wall import refine_tracked
 
@@ -42,10 +51,13 @@ KINDS = {
             "lying flat",
     "rounded": "curved round a horizontal axis, bulging down: a rounded underside",
     "foot": "a rounded underside that reaches down to the bed: a filleted bottom edge",
+    "tip": "the lowest point of something hanging down with steep flanks: starts in the air",
 }
 CURVED_SPREAD_DEG = 15.0    # a spot whose tilt varies more than this may be a curve
+_LEVEL = 1e-3               # mm; points this close in height are level
 AXIS_TOLERANCE = 0.2        # |n · axis| for every normal, for a curve round that axis
 BED_EPS_MM = 0.02           # a triangle within this of the lowest point is on the bed
+TIP_MM = 1.0                # a tip hangs down at least this far
 FOOT_MM = 0.5               # a rounded spot starting this close to the bed is a foot
 
 
@@ -57,7 +69,8 @@ class Island:
     at_mm: list[float]        # a point of the spot, near its middle
     z_mm: float               # its lowest point, above the bed
     reach_mm: float | None    # how far it sticks out from a held edge; None: held nowhere
-    kind: str = "slope"       # ledge, slope, hole, rounded or foot: see KINDS
+    floating: bool = False    # nothing below its lowest point: starts in the air
+    kind: str = "slope"       # ledge, slope, hole, rounded, foot or tip: see KINDS
     diameter_mm: float | None = None   # hole, rounded, foot: the diameter of the curve
 
     def to_dict(self) -> dict:
@@ -85,6 +98,8 @@ class OverhangResult:
     # per triangle: longest bridge crossing through it, NaN if none
     island: np.ndarray | None = field(default=None, repr=False, compare=False)
     # per triangle: index into ``islands``, -1 when not part of one
+    mesh: Mesh | None = field(default=None, repr=False, compare=False)
+    # the triangles these arrays are about: the input, some of them split
 
     @property
     def long_bridges(self) -> list[Bridge]:
@@ -93,7 +108,8 @@ class OverhangResult:
         return [b for b in self.bridges if b.span_mm > self.bridge_max_mm]
 
     def to_dict(self) -> dict:
-        skip = {"angle_deg", "bridged", "bridge_span_mm", "bridges", "island", "islands"}
+        skip = {"angle_deg", "bridged", "bridge_span_mm", "bridges", "island", "islands",
+                "mesh"}
         d = {k: v for k, v in self.__dict__.items() if k not in skip}
         d["bridges"] = [b.to_dict() for b in self.bridges]
         d["islands"] = [i.to_dict() for i in self.islands]
@@ -107,18 +123,20 @@ def check_overhang(mesh: Mesh, max_angle_deg: float = 45.0, *,
                    resolution: float = 1.0) -> OverhangResult:
     """``bridge_max_mm`` turns on the bridge search (``resolution``: its sample size)."""
     bands = sorted(bands_deg) if bands_deg else [max_angle_deg, max_angle_deg + 10.0]
+    if bridge_max_mm is not None:
+        mesh, bm = _bridges(mesh, max_angle_deg, bed_eps, resolution)
     n, a, t = mesh.normals, mesh.areas, mesh.tris
     z_bed = float(t[:, :, 2].min()) if len(t) else 0.0
     on_bed = t[:, :, 2].max(axis=1) <= z_bed + bed_eps
     down = (n[:, 2] < 0) & (a > 0)
+    if mesh.buried is not None:
+        down &= ~mesh.buried
     over = down & ~on_bed
     angle = np.full(len(t), np.nan)
     angle[over] = np.degrees(np.arcsin(np.clip(-n[over, 2], 0.0, 1.0)))
     band_of = np.searchsorted(np.asarray(bands), angle[over], side="left")
     band_area = np.bincount(band_of, weights=a[over], minlength=len(bands) + 1)
     if bridge_max_mm is not None:
-        bm = find_bridges(mesh, max_overhang_deg=max_angle_deg, bed_eps=bed_eps,
-                          resolution=resolution)
         bridged, bridges, span = bm.bridged, bm.bridges, bm.span_mm
     else:
         bridged, bridges, span = np.zeros(len(t)), [], np.full(len(t), np.nan)
@@ -127,6 +145,7 @@ def check_overhang(mesh: Mesh, max_angle_deg: float = 45.0, *,
     steep = steep_all & (bridged < 0.5)          # where the leftover overhang is
     shown = over & (bridged < 0.999)
     islands, island = _islands(mesh, steep, angle, loose, over & steep_all, z_bed, resolution)
+    _add_tips(mesh, islands, island, angle, steep_all, z_bed, bed_eps)
     return OverhangResult(
         max_angle_deg=float(max_angle_deg), bands_deg=[float(b) for b in bands],
         band_area_mm2=[float(x) for x in band_area],
@@ -136,7 +155,96 @@ def check_overhang(mesh: Mesh, max_angle_deg: float = 45.0, *,
         islands=islands,
         bridge_max_mm=None if bridge_max_mm is None else float(bridge_max_mm),
         bridges=bridges, bridged_area_mm2=float((a * bridged).sum()),
-        angle_deg=angle, bridged=bridged, bridge_span_mm=span, island=island)
+        angle_deg=angle, bridged=bridged, bridge_span_mm=span, island=island,
+        mesh=mesh)
+
+
+def _bridges(mesh: Mesh, max_angle_deg: float, bed_eps: float, resolution: float
+             ) -> tuple[Mesh, BridgeMap]:
+    """The bridges, and the mesh with every partly bridged triangle split along the border."""
+    first = find_bridges(mesh, max_overhang_deg=max_angle_deg, bed_eps=bed_eps,
+                         resolution=resolution)
+    if not first.bridges:
+        return mesh, first
+
+    def share(m: Mesh, rows: np.ndarray, origin: np.ndarray) -> np.ndarray:
+        s = (first.bridged.copy() if len(rows) == len(first.bridged) and m is mesh
+             else first.judge(m.tris[rows], origin, resolution)[0])
+        # a border that leaves less than a sample on one side is not worth a split
+        return np.where(m.areas[rows] * np.minimum(s, 1.0 - s) < 0.5 * resolution ** 2,
+                        np.round(s), s)
+
+    split, _, origin = split_mixed(mesh, share, resolution)
+    if split is mesh:
+        return mesh, first
+    bridged, span = first.bridged[origin], first.span_mm[origin]
+    cut = np.bincount(origin, minlength=len(mesh))[origin] > 1      # the rest is as it was
+    bridged[cut], span[cut] = first.judge(split.tris[cut], origin[cut], resolution)
+    return split, BridgeMap(first.bridges, bridged, span)
+
+
+def _add_tips(mesh: Mesh, islands: list[Island], island: np.ndarray, angle: np.ndarray,
+              steep: np.ndarray, z_bed: float, bed_eps: float) -> None:
+    """Find what starts in the air: mark its spot ``floating``, or add a ``tip`` to
+    ``islands`` and ``island`` (both in place)."""
+    if not len(mesh):
+        return
+    verts, faces = weld(mesh)
+    z, n_vert = verts[:, 2], len(verts)
+    a = faces.ravel()
+    b, c = faces[:, [1, 2, 0]].ravel(), faces[:, [2, 0, 1]].ravel()
+    lowest = np.full(n_vert, np.inf)
+    np.minimum.at(lowest, a, np.minimum(z[b], z[c]))
+    # Which side of a lowest point is material? The normals round it, each weighted by its
+    # triangle's angle there, add up to a direction out of the material.
+    u, v = verts[b] - verts[a], verts[c] - verts[a]
+    size = np.linalg.norm(u, axis=1) * np.linalg.norm(v, axis=1)
+    cos = np.divide((u * v).sum(axis=1), size, out=np.ones(len(a)), where=size > 0)
+    out_z = np.bincount(a, np.arccos(np.clip(cos, -1.0, 1.0))
+                        * np.repeat(mesh.normals[:, 2], 3), n_vert)
+    seen = np.bincount(a, np.repeat(steep, 3), n_vert) > 0       # in a spot or a bridge
+    meets = np.zeros(n_vert, dtype=bool)                         # rests against another body
+    if mesh.buried is not None:
+        meets = np.bincount(a, np.repeat(mesh.buried, 3), n_vert) > 0
+    start = np.flatnonzero((lowest >= z - _LEVEL) & (out_z < 0) & (z > z_bed + bed_eps)
+                           & np.isfinite(lowest))
+    if not len(start):
+        return
+    order = np.argsort(a, kind="stable")
+    first = np.searchsorted(a[order], np.arange(n_vert + 1))
+    done = np.zeros(n_vert, dtype=bool)
+    for s in start[np.argsort(z[start], kind="stable")]:
+        if done[s]:
+            continue
+        patch, todo, tip = {int(s)}, [int(s)], True
+        while todo and tip:
+            rows = order[first[todo[-1]]:first[todo.pop() + 1]]
+            for w in np.concatenate([b[rows], c[rows]]).tolist():
+                if z[w] < z[s] - _LEVEL:
+                    tip = False
+                    break
+                if w not in patch and z[w] <= z[s] + TIP_MM:
+                    patch.add(w)
+                    todo.append(w)
+        level = [w for w in patch if z[w] <= z[s] + _LEVEL]
+        done[level] = True
+        if not tip or meets[level].any():
+            continue
+        tris = np.unique(np.concatenate([order[first[w]:first[w + 1]] for w in level]) // 3)
+        spots = np.unique(island[tris])
+        for k in spots[spots >= 0]:
+            islands[k] = replace(islands[k], floating=True)
+        if spots[-1] >= 0 or seen[level].any():
+            continue
+        tris = tris[(mesh.normals[tris, 2] < 0) & (island[tris] < 0)]
+        if not len(tris):
+            continue
+        island[tris] = len(islands)
+        islands.append(Island(
+            area_mm2=float((mesh.areas[tris] * -mesh.normals[tris, 2]).sum()),
+            steepest_deg=float(np.nanmax(angle[tris])),
+            at_mm=[float(x) for x in verts[level].mean(axis=0)],
+            z_mm=float(z[s] - z_bed), reach_mm=None, floating=True, kind="tip"))
 
 
 def _islands(mesh: Mesh, steep: np.ndarray, angle: np.ndarray, loose: np.ndarray,
@@ -147,8 +255,10 @@ def _islands(mesh: Mesh, steep: np.ndarray, angle: np.ndarray, loose: np.ndarray
         return [], island
     t, a = mesh.tris, mesh.areas
     verts, faces = weld(mesh)
-    nb = neighbours(faces, len(verts))
+    nb = neighbours(faces, verts)
     label = patches(steep, nb)
+    # another body, or the bridge a spot sticks out from: laid down in the same layer
+    anchor = hangs & ~steep if mesh.buried is None else mesh.buried | (hangs & ~steep)
     si = np.flatnonzero(steep)
     found = []
     for lab in np.unique(label[si]):
@@ -157,7 +267,8 @@ def _islands(mesh: Mesh, steep: np.ndarray, angle: np.ndarray, loose: np.ndarray
         cen = t[spot].mean(axis=1)
         mid = (cen * a[spot, None]).sum(axis=0) / max(a[spot].sum(), 1e-30)
         at = cen[np.argmin(np.linalg.norm(cen - mid, axis=1))]
-        seg_a, seg_b, held = rim(spot, steep, nb, faces, verts, hangs, bed_z=z_bed)
+        seg_a, seg_b, held = rim(spot, steep, nb, faces, verts, hangs, bed_z=z_bed,
+                                 buried=anchor)
         reach = None
         if held.any():
             small, _ = refine_tracked(t[spot], resolution)

@@ -18,9 +18,16 @@ _STL_RECORD = np.dtype([("normal", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u
 
 @dataclass(frozen=True, eq=False)
 class Mesh:
-    """A triangle soup. ``tris[i]`` is the i-th triangle's three corners, in mm."""
+    """A triangle soup. ``tris[i]`` is the i-th triangle's three corners, in mm.
+
+    ``bodies``: per triangle, which of several bodies put together it belongs to (a 3MF
+    object made of components); None for a single mesh. ``buried``: per triangle, True where
+    it lies inside or against another body, so it is no surface of the printed part (set by
+    ``bodies.expose``)."""
 
     tris: np.ndarray
+    bodies: np.ndarray | None = None
+    buried: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         t = np.asarray(self.tris, dtype=np.float64)
@@ -54,17 +61,26 @@ class Mesh:
         return pts.min(axis=0), pts.max(axis=0)
 
 
+def checked(mesh: Mesh, path: str | Path) -> Mesh:
+    """``mesh``, or a ValueError when there is nothing in it to measure."""
+    if not len(mesh):
+        raise ValueError(f"{path}: no triangles in it")
+    if not np.isfinite(mesh.tris).all():
+        raise ValueError(f"{path}: a coordinate is not a number (NaN or infinite)")
+    return mesh
+
+
 def read_stl(path: str | Path) -> Mesh:
-    """Read a binary or ASCII STL."""
+    """Read a binary or ASCII STL. ValueError when it is neither, or empty."""
     data = Path(path).read_bytes()
     if len(data) >= 84:
         n = struct.unpack_from("<I", data, 80)[0]
         if len(data) == 84 + 50 * n:          # the size says binary, whatever the header says
             rec = np.frombuffer(data, dtype=_STL_RECORD, count=n, offset=84)
-            return Mesh(rec["v"].astype(np.float64))
+            return checked(Mesh(rec["v"].astype(np.float64)), path)
     head = data[:512].lstrip().lower()
     if head.startswith(b"solid"):
-        return Mesh(_parse_ascii(data.decode("ascii", errors="replace")))
+        return checked(Mesh(_parse_ascii(data.decode("ascii", errors="replace"))), path)
     raise ValueError(f"{path}: neither a binary STL (size does not match its facet count) "
                      "nor an ASCII STL")
 
@@ -72,6 +88,8 @@ def read_stl(path: str | Path) -> Mesh:
 def _parse_ascii(text: str) -> np.ndarray:
     verts = [line.split()[1:4] for line in text.splitlines()
              if line.lstrip().lower().startswith("vertex")]
+    if any(len(v) != 3 for v in verts):
+        raise ValueError("ASCII STL: a vertex has fewer than three numbers")
     if len(verts) % 3:
         raise ValueError("ASCII STL: the number of vertices is not a multiple of three")
     # Round through float32 like a binary STL, so welding treats both the same.
@@ -95,34 +113,63 @@ def weld(mesh: Mesh) -> tuple[np.ndarray, np.ndarray]:
     Corners are merged when they are EXACTLY equal after rounding to float32, which is how
     an STL stores them: a well-formed export writes a shared corner as the same bytes every
     time. No tolerance on purpose: snapping corners together would hide the very gaps the
-    watertightness check is there to find.
+    watertightness check is there to find. Corners of different ``bodies`` stay apart: two
+    bodies that touch are not one surface.
     """
     # + 0.0 turns -0.0 into 0.0: unique compares rows byte-wise, and the two differ in bytes.
     pts = mesh.tris.reshape(-1, 3).astype(np.float32) + np.float32(0.0)
+    if mesh.bodies is not None:
+        pts = np.column_stack([pts, np.repeat(mesh.bodies, 3).astype(np.float32)])
     verts, inverse = np.unique(pts, axis=0, return_inverse=True)
-    return verts.astype(np.float64), inverse.reshape(-1, 3)
+    return verts[:, :3].astype(np.float64), inverse.reshape(-1, 3)
 
 
-def neighbours(faces: np.ndarray, n_vert: int) -> np.ndarray:
+FLAT_MM = 1e-4      # a triangle lower than this over its longest edge has no area to speak of
+
+
+def neighbours(faces: np.ndarray, verts: np.ndarray) -> np.ndarray:
     """``nb[i, k]``: the triangle across edge k (corner k to k+1) of triangle i, or -1
-    when that edge is open or shared by more than two triangles."""
+    when that edge is open or shared by more than two triangles.
+
+    A triangle without area (three corners in a line, as many exporters leave behind) is
+    looked through: across it comes the triangle on its far side. It has one long edge and
+    two short ones along the same line, so from the long one the far side is what lies
+    across the longer short one, and from a short one what lies across the long one."""
+    across = _across(faces, len(verts))
+    t = verts[faces]
+    ln = np.linalg.norm(t[:, [1, 2, 0]] - t, axis=2)
+    twice = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    flat = twice <= FLAT_MM * ln.max(axis=1)
+    cur = across.copy()
+    if flat.any():
+        order = np.argsort(-ln, axis=1, kind="stable")          # edges, longest first
+        for hop in range(9):                                    # flat ones lie in chains
+            i, k = np.nonzero((cur >= 0) & flat[cur // 3])
+            if not len(i):
+                break
+            u, came = cur[i, k] // 3, cur[i, k] % 3
+            out = np.where(came == order[u, 0], order[u, 1], order[u, 0])
+            cur[i, k] = across[u, out] if hop < 8 else -1
+    nb = np.where(cur >= 0, cur // 3, -1)
+    return np.where(nb == np.arange(len(nb))[:, None], -1, nb)
+
+
+def _across(faces: np.ndarray, n_vert: int) -> np.ndarray:
+    """``out[i, k]``: triangle * 3 + edge of what shares edge k of triangle i, or -1.
+    Triangles with two corners the same have no edges worth counting."""
     m = len(faces)
-    v0 = faces.ravel()                                   # row i*3+k: corner k of tri i
-    v1 = faces[:, [1, 2, 0]].ravel()
-    key = np.minimum(v0, v1).astype(np.int64) * n_vert + np.maximum(v0, v1)
+    a, b = faces.ravel(), faces[:, [1, 2, 0]].ravel()    # row i*3+k: corner k of tri i
+    same = (faces == faces[:, [1, 2, 0]]).any(axis=1)
+    rows = np.flatnonzero(np.repeat(~same, 3))
+    out = np.full(3 * m, -1)
+    key = np.minimum(a, b)[rows].astype(np.int64) * n_vert + np.maximum(a, b)[rows]
     _, inv, count = np.unique(key, return_inverse=True, return_counts=True)
-    inv = inv.ravel()
-    order = np.argsort(inv, kind="stable")
+    order = rows[np.argsort(inv.ravel(), kind="stable")]
     starts = np.concatenate([[0], np.cumsum(count)[:-1]])
     pair = starts[count == 2]
     r1, r2 = order[pair], order[pair + 1]
-    other = np.full(3 * m, -1)
-    other[r1], other[r2] = r2 // 3, r1 // 3
-    nb = other.reshape(m, 3)
-    same = (faces[:, 0] == faces[:, 1]) | (faces[:, 1] == faces[:, 2]) \
-        | (faces[:, 2] == faces[:, 0])
-    nb[same] = -1
-    return nb
+    out[r1], out[r2] = r2, r1
+    return out.reshape(m, 3)
 
 
 def read_parts(path: str | Path) -> list[tuple[str, Mesh]]:

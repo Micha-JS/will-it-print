@@ -7,19 +7,29 @@
     will-it-print part.stl --png part.png        # report card (needs will-it-print[plot])
     will-it-print part.stl --slice               # and slice it in Bambu Studio (installed)
 
-Exit code: 0 no errors, 1 at least one error, 2 the file or a flag could not be read.
+Exit code: 0 no errors, 1 at least one error, 2 a file or a flag could not be read, the
+card not drawn or Bambu Studio not run. With several files, the others are still checked.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
-import zipfile
 from pathlib import Path
-from xml.etree import ElementTree as ET
 
 from . import __version__, profiles
-from .lint import ERROR, OK, SKIPPED, WARNING, Report, held_shares, lint, to_fix_spots
+from .lint import (
+    ERROR,
+    MIN_RESOLUTION_MM,
+    OK,
+    SKIPPED,
+    WARNING,
+    Report,
+    held_shares,
+    lint,
+    to_fix_spots,
+)
 from .mesh import read_parts
 from .slicer import SlicerError, duration, slice_part
 
@@ -45,7 +55,7 @@ def _summary(r: Report) -> dict[str, str]:
                         f"{unit}s held by area {spread}")
         out["details"] = f"thinnest tip {_mm(w.min_mm['edge'])}"
     else:
-        out["walls"] = out["floors"] = out["details"] = "not checked (--no-wall)"
+        out["walls"] = out["floors"] = out["details"] = "not checked"
     bands = o.bands_deg
     labels = [f"<={bands[0]:g}°"] + [f"{a:g}-{b:g}°" for a, b in zip(bands, bands[1:])] \
         + [f">{bands[-1]:g}°"]
@@ -88,7 +98,23 @@ def _verdict(r: Report) -> str:
     return ", ".join(out)
 
 
+def _resolution(text: str) -> float:
+    v = float(text)
+    if not math.isfinite(v) or v < MIN_RESOLUTION_MM:
+        raise argparse.ArgumentTypeError(f"must be at least {MIN_RESOLUTION_MM:g} mm")
+    return v
+
+
+def _utf8_output() -> None:
+    """Windows writes redirected output in an old code page that has no ✓."""
+    for s in (sys.stdout, sys.stderr):
+        enc = (getattr(s, "encoding", None) or "").lower().replace("-", "")
+        if enc != "utf8" and hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
     ap = argparse.ArgumentParser(prog="will-it-print", description=__doc__.splitlines()[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog="\n".join(__doc__.splitlines()[1:]))
@@ -100,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="what the part is for, sets the wall lines and floor layers it needs: "
                          "decor, watertight, load (or deko, wasser, tragen), several with "
                          "commas; default: the profile's (decor)")
-    ap.add_argument("--resolution", type=float, default=1.0,
+    ap.add_argument("--resolution", type=_resolution, default=1.0,
                     help="wall and bridge checks: longest sample edge in mm "
                          "(smaller = finer, slower)")
     ap.add_argument("--no-wall", action="store_true", help="skip the wall check (fastest)")
@@ -127,13 +153,21 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError, KeyError, TypeError) as e:
         print(f"will-it-print: {e}", file=sys.stderr)
         return 2
-    worst, out = 0, []
+    if a.png:
+        from .plot import PlotError, card, check_target
+        try:
+            check_target(a.png)
+        except PlotError as e:
+            print(f"will-it-print: --png: {e}", file=sys.stderr)
+            return 2
+    failed, unread, out = False, False, []
     for path in a.files:
         try:
             parts = read_parts(path)
-        except (ValueError, OSError, zipfile.BadZipFile, ET.ParseError) as e:
-            print(f"will-it-print: {path}: {e}", file=sys.stderr)
-            return 2
+        except (ValueError, OSError) as e:
+            print(f"will-it-print: {path}: {str(e).removeprefix(f'{path}: ')}", file=sys.stderr)
+            unread = True
+            continue
         single = len(parts) == 1
         for k, (name, mesh) in enumerate(parts, start=1):
             r = lint(mesh, prof, uses=a.use, wall=not a.no_wall, turn=not a.no_turn,
@@ -144,23 +178,28 @@ def main(argv: list[str] | None = None) -> int:
                                            filament=a.slice_filament))
                 except SlicerError as e:
                     print(f"will-it-print: --slice: {e}", file=sys.stderr)
-                    return 2
-            worst = max(worst, 0 if r.ok else 1)
+                    unread = True
+            failed |= not r.ok
             label = path if single else f"{path} › {name}"
             if a.json:
                 out.append({"file": path, "part": name, **r.to_dict()})
             else:
                 _print(label, r)
             if a.png:
-                from .plot import card
                 png = a.png if single else str(Path(a.png).with_stem(f"{Path(a.png).stem}-{k}"))
-                card(mesh, r, png, title=Path(path).name if single
-                     else f"{Path(path).name} › {name}")
+                try:
+                    card(mesh, r, png, title=Path(path).name if single
+                         else f"{Path(path).name} › {name}")
+                except (PlotError, OSError) as e:
+                    print(f"will-it-print: --png: {e}", file=sys.stderr)
+                    unread = True
+                    continue
                 if not a.json:
                     print(f"  card -> {png}")
     if a.json:
-        print(json.dumps(out if len(out) > 1 else out[0], indent=1))
-    return worst
+        if out:
+            print(json.dumps(out if len(out) > 1 else out[0], indent=1))
+    return 2 if unread else int(failed)
 
 
 if __name__ == "__main__":

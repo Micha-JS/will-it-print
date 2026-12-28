@@ -13,6 +13,9 @@ What Bambu Studio's command line needs, learnt the hard way (2.8, 2026-11):
   or Bambu refuses it: "process not compatible with printer".
 * The default plate is the Cool Plate, which refuses PETG: the plate type is set from the
   profile.
+* It writes ``result.json`` even when a slice fails. No such file means that Bambu Studio
+  itself did not get that far (a crash, a wrong ``WIP_BAMBU``): that is a ``SlicerError``,
+  not a fault of the part.
 * A failed slice says only "Failed slicing the model" (a wall under one line, say).
 
 The time and grams are Bambu's estimate with the presets used, not your own tuned
@@ -58,7 +61,8 @@ class SliceResult:
 
 
 class SlicerError(RuntimeError):
-    """Bambu Studio is not there, or a preset is unknown."""
+    """Bambu Studio is not there or did not run, or a preset is unknown. Says nothing about
+    the part."""
 
 
 def find_bambu() -> str:
@@ -129,11 +133,13 @@ def _run(exe: str, stl: Path, files: list[Path], out: Path) -> SliceRun:
     try:
         subprocess.run(cmd, capture_output=True, timeout=TIMEOUT_S, check=False)
     except subprocess.TimeoutExpired:
-        return SliceRun(False, error=f"Bambu Studio took more than {TIMEOUT_S} s")
+        raise SlicerError(f"Bambu Studio took more than {TIMEOUT_S} s") from None
+    except OSError as e:
+        raise SlicerError(f"Bambu Studio did not start: {e}") from e
     try:
         res = json.loads((out / "result.json").read_text())
     except (OSError, ValueError):
-        return SliceRun(False, error="Bambu Studio wrote no result")
+        raise SlicerError("Bambu Studio wrote no result: it did not run properly") from None
     return parse_result(res)
 
 

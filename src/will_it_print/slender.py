@@ -12,7 +12,9 @@ An island is followed up from section to section while it continues one to one (
 outline overlaps exactly one island below, and that one only it). Its FREE HEIGHT is how
 far it has risen since it came off something stiffer: the bed, a merge, a split, or a
 section below it at least ``NARROWING`` times stiffer (a pin on a block starts at the
-block's top). Free height over equivalent thickness is its SLENDERNESS; a profile limit
+block's top). Its SLENDERNESS is taken at the section where it is worst: the height still
+standing above that section over the section's equivalent thickness. A cone, thin only where
+nothing is left to stand on it, is not slender; a spire on a wide foot is. A profile limit
 (``slender_ratio``, 10 by default: a proposal, not a measured value) turns it into a
 warning: such a part wobbles under the nozzle while printing, and under load it buckles.
 
@@ -34,15 +36,16 @@ from scipy.spatial import cKDTree
 
 from .mesh import Mesh, weld
 
+MAX_SECTIONS = 2000     # sections, at most: very tall parts are cut further apart
 NARROWING = 1.4         # an island this many times stiffer below counts as a support
 
 
 @dataclass(frozen=True)
 class Column:
-    height_mm: float        # free height
-    thickness_mm: float     # equivalent thickness at its thinnest along the free height
+    height_mm: float        # free height above its weakest section
+    thickness_mm: float     # equivalent thickness of that section
     ratio: float
-    at_mm: list[float]      # top of the free height, at the island's centre
+    at_mm: list[float]      # its top, at the island's centre
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -136,8 +139,12 @@ def _islands(loops: list[np.ndarray]) -> list[dict]:
     outer = [k for k, m in enumerate(mom) if m[0] > 0]
     holes = [k for k, m in enumerate(mom) if m[0] < 0]
     total = {k: mom[k].copy() for k in outer}
+    lo = np.array([loops[k].min(axis=0) for k in outer]).reshape(-1, 2)
+    hi = np.array([loops[k].max(axis=0) for k in outer]).reshape(-1, 2)
     for h in holes:
-        homes = [k for k in outer if _inside(loops[h][0], loops[k])]
+        pt = loops[h][0]
+        near = np.flatnonzero(((lo <= pt) & (pt <= hi)).all(axis=1))
+        homes = [outer[i] for i in near if _inside(pt, loops[outer[i]])]
         if homes:
             total[min(homes, key=lambda k: mom[k][0])] += mom[h]
     out = []
@@ -154,8 +161,20 @@ def _islands(loops: list[np.ndarray]) -> list[dict]:
     return out
 
 
-def _overlap(a, b) -> bool:
-    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+def _overlaps(a: list[dict], b: list[dict]) -> tuple[np.ndarray, np.ndarray]:
+    """Every pair of islands ``(i in a, j in b)`` whose boxes overlap."""
+    if not a or not b:
+        return np.zeros(0, dtype=int), np.zeros(0, dtype=int)
+    p, q = np.array([i["bbox"] for i in a]), np.array([i["bbox"] for i in b])
+    rows, cols = [], []
+    step = max(1, 4_000_000 // len(q))
+    for s in range(0, len(p), step):
+        x = p[s:s + step, None, :]
+        i, j = np.nonzero((x[..., 0] <= q[:, 2]) & (q[:, 0] <= x[..., 2])
+                          & (x[..., 1] <= q[:, 3]) & (q[:, 1] <= x[..., 3]))
+        rows.append(i + s)
+        cols.append(j)
+    return np.concatenate(rows), np.concatenate(cols)
 
 
 def find_columns(mesh: Mesh, *, step: float = 0.5, min_thickness: float = 0.3
@@ -167,33 +186,35 @@ def find_columns(mesh: Mesh, *, step: float = 0.5, min_thickness: float = 0.3
         return []
     verts, faces = weld(mesh)
     z0, z1 = float(verts[:, 2].min()), float(verts[:, 2].max())
+    step = max(step, (z1 - z0) / MAX_SECTIONS)
     prev: list[dict] = []
-    best: dict[int, Column] = {}
-    chain_id = 0
+    chains: list[dict] = []
     for z in np.arange(z0 + step / 2, z1, step):
         z = float(z) + 1e-7                                # never exactly on a vertex
         cur = [i for i in section_islands(verts, faces, z) if i["thickness"] >= min_thickness]
-        for isl in cur:
-            under = [p for p in prev if _overlap(isl["bbox"], p["bbox"])]
-            one = len(under) == 1 and sum(
-                _overlap(q["bbox"], under[0]["bbox"]) for q in cur) == 1
-            if one and under[0]["thickness"] < NARROWING * isl["thickness"]:
-                p = under[0]
-                isl["start"], isl["chain"] = p["start"], p["chain"]
-                isl["thin"] = min(p["thin"], isl["thickness"])
+        ci, pi = _overlaps(cur, prev)
+        below, above = np.bincount(ci, minlength=len(cur)), np.bincount(pi, minlength=len(prev))
+        under = np.full(len(cur), -1)
+        under[ci] = pi
+        for k, isl in enumerate(cur):
+            p = prev[under[k]] if below[k] == 1 and above[under[k]] == 1 else None
+            if p is None or p["thickness"] >= NARROWING * isl["thickness"]:
+                chains.append({"foot": [], "thickness": []})
+                isl["chain"] = chains[-1]
             else:
-                isl["start"], isl["chain"], isl["thin"] = z - step / 2, chain_id, \
-                    isl["thickness"]
-                chain_id += 1
-            h = z - isl["start"]
-            if isl["thin"] > 0:
-                ratio = h / isl["thin"]
-                c = best.get(isl["chain"])
-                if c is None or ratio > c.ratio:
-                    best[isl["chain"]] = Column(h, isl["thin"], ratio,
-                                                [*isl["centre"], z])
+                isl["chain"] = p["chain"]
+            c = isl["chain"]
+            c["foot"].append(z - step / 2)
+            c["thickness"].append(isl["thickness"])
+            c["top"] = [*isl["centre"], z]
         prev = cur
-    return sorted(best.values(), key=lambda c: -c.ratio)
+    out = []
+    for c in chains:
+        height, thick = c["top"][2] - np.array(c["foot"]), np.array(c["thickness"])
+        k = int(np.argmax(height / thick))
+        out.append(Column(float(height[k]), float(thick[k]), float(height[k] / thick[k]),
+                          [float(x) for x in c["top"]]))
+    return sorted(out, key=lambda c: -c.ratio)
 
 
 def find_plates(sample_tris: np.ndarray, thickness: np.ndarray, kind: np.ndarray,

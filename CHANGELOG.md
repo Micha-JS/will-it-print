@@ -5,17 +5,47 @@ fields or the JSON output; it says so under "Changed".
 
 ## 0.4.3 (2026-12-28)
 
+From a review of the whole code: 21 findings, each fixed and with a test. Limits and profiles
+are the same; some parts get another verdict because the old one was wrong.
+
+### Fixed: verdicts
+
+- A thin wall beside a narrow gap (a sleeve in a ring, a print-in-place joint) was missed on a
+  fine mesh.
+- Pins and low ribs thinner than the narrowest line passed as "sharp edges".
+- A body turned inside out was missed beside a bigger, sound one; so were closed sheets
+  without thickness.
+- 3MF objects made of several components no longer fail where the components touch or overlap.
+  The same goes for overlapping bodies in an STL.
+- Wedges and small pegs that hang down and start in the air are now reported, and so is what
+  sticks out beside a bridge.
+- A cone is no longer called a slender pillar.
+- A triangle without area at the edge of a bridge no longer turns it into an overhang.
+- A part saved in metres, inches or micrometres is recognised instead of passing or filling
+  the memory.
+- If Bambu Studio itself does not run, `--slice` says so (exit code 2) instead of failing the
+  part.
+
+### Fixed: crashes and speed
+
+- Empty or damaged files, coordinates that are not numbers and cards that cannot be drawn end
+  with one line and exit code 2. `--resolution` must be at least 0.05 mm.
+- Redirected output no longer crashes in an old Windows code page. A `$` in a file name no
+  longer breaks the card.
+- With several files, one that cannot be read no longer discards the others (`--json` too).
+- Parts with many pins and the card of large parts are several times faster.
+
+### Fixed: report card
+
+- The advice no longer runs over the row lines, and text that is too long ends in `…`.
+- Too little on the bed gets its numbers and a ring; a thin wall is shown with the limit in mm.
+
 ### Changed
 
-- The last line of the text report counts what was found: `=> OK, 2 warnings`. Exit codes
-  are the same: warnings alone still give `0`.
-
-### Fixed
-
-- Report card: the advice no longer runs over the row lines, and text that is too long ends
-  in `…` instead of stopping mid-sentence.
-- Report card: a part with too little on the bed now shows how much, the 25 mm² it should
-  have, and a ring at its foot.
+- The last line of the text report counts what was found: `=> OK, 2 warnings`. Warnings alone
+  still give exit code `0`.
+- `--json`: new fields `inverted_shells` and `sheet_shells` under `manifold`, `floating` per
+  overhang spot, and the spot kind `tip`.
 
 ## 0.4.2 (2026-12-27)
 

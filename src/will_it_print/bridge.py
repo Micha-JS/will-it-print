@@ -30,7 +30,7 @@ round holes are not bridges here: their top is a curve, with no held edges.
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 from scipy.sparse import coo_matrix
@@ -63,6 +63,21 @@ class BridgeMap:
     bridges: list[Bridge]   # one per ceiling patch with any bridged area, longest first
     bridged: np.ndarray     # per input triangle: share of its area that is bridged, 0..1
     span_mm: np.ndarray     # per input triangle: longest crossing through it, NaN if none
+    # The rim (starts, ends, held) of each ceiling patch that has a held edge, and per input
+    # triangle the patch it is in: enough to judge a piece of a triangle on its own.
+    rims: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = field(
+        default_factory=dict, repr=False, compare=False)
+    patch: np.ndarray | None = field(default=None, repr=False, compare=False)
+
+    def judge(self, tris: np.ndarray, of: np.ndarray, resolution: float
+              ) -> tuple[np.ndarray, np.ndarray]:
+        """``bridged`` and ``span_mm`` for ``tris``, pieces cut from input triangles ``of``."""
+        share, span = np.zeros(len(tris)), np.full(len(tris), np.nan)
+        patch = np.full(len(tris), -1) if self.patch is None else self.patch[of]
+        for lab in np.unique(patch[patch >= 0]):
+            rows = np.flatnonzero(patch == lab)
+            share[rows], span[rows] = _judge(tris[rows], self.rims[lab], resolution)[:2]
+        return share, span
 
 
 def find_bridges(mesh: Mesh, *, max_overhang_deg: float = 45.0, bed_eps: float = 0.02,
@@ -75,6 +90,8 @@ def find_bridges(mesh: Mesh, *, max_overhang_deg: float = 45.0, bed_eps: float =
     z_bed = float(t[:, :, 2].min())
     on_bed = t[:, :, 2].max(axis=1) <= z_bed + bed_eps
     down = (n[:, 2] < 0) & (a > 0) & ~on_bed
+    if mesh.buried is not None:
+        down &= ~mesh.buried
     angle = np.degrees(np.arcsin(np.clip(-n[:, 2], 0.0, 1.0)))   # from vertical
     ceiling = down & (angle >= 90.0 - CEILING_TILT_DEG)
     if not ceiling.any():
@@ -82,7 +99,7 @@ def find_bridges(mesh: Mesh, *, max_overhang_deg: float = 45.0, bed_eps: float =
     hangs = down & (angle > max_overhang_deg)       # a neighbour like this holds nothing
 
     verts, faces = weld(mesh)
-    nb = neighbours(faces, len(verts))
+    nb = neighbours(faces, verts)
 
     ci = np.flatnonzero(ceiling)
     label = patches(ceiling, nb)
@@ -90,26 +107,22 @@ def find_bridges(mesh: Mesh, *, max_overhang_deg: float = 45.0, bed_eps: float =
     bridged = np.zeros(n_tri)
     span_tri = np.full(n_tri, np.nan)
     found: list[Bridge] = []
+    rims, patch_of = {}, np.full(n_tri, -1)
     for lab in np.unique(label[ci]):
         patch = ci[label[ci] == lab]
-        seg_a, seg_b, held = rim(patch, ceiling, nb, faces, verts, hangs)
+        seg_a, seg_b, held = rim(patch, ceiling, nb, faces, verts, hangs,
+                                 buried=mesh.buried)
         if not len(seg_a):
             continue
         seg_a, seg_b = seg_a[:, :2], seg_b[:, :2]
         if not held.any():
             continue
-        small, parent = refine_tracked(t[patch], resolution)
-        pts = small.mean(axis=1)
-        s_area = Mesh(small).areas
-        span = _crossings(pts[:, :2], seg_a, seg_b, held)
+        rims[int(lab)], patch_of[patch] = (seg_a, seg_b, held), lab
+        bridged[patch], span_tri[patch], pts, s_area, span = _judge(
+            t[patch], rims[int(lab)], resolution)
         ok = np.isfinite(span)
         if not ok.any():
             continue
-        tri_ok = np.bincount(parent, weights=s_area * ok, minlength=len(patch))
-        bridged[patch] = tri_ok / np.maximum(a[patch], 1e-30)
-        worst = np.full(len(patch), -np.inf)
-        np.maximum.at(worst, parent[ok], span[ok])
-        span_tri[patch] = np.where(np.isfinite(worst), worst, np.nan)
         # where: of the points with the longest crossing, the one nearest the patch centre
         longest = ok & (span >= span[ok].max() - 1e-6)
         centre = (pts * s_area[:, None]).sum(axis=0) / s_area.sum()
@@ -118,7 +131,22 @@ def find_bridges(mesh: Mesh, *, max_overhang_deg: float = 45.0, bed_eps: float =
                             loose_mm2=float(s_area[~ok].sum()),
                             at_mm=[float(x) for x in pts[i]]))
     found.sort(key=lambda b: -b.span_mm)
-    return BridgeMap(found, np.clip(bridged, 0.0, 1.0), span_tri)
+    return BridgeMap(found, bridged, span_tri, rims, patch_of)
+
+
+def _judge(tris: np.ndarray, rim_: tuple[np.ndarray, np.ndarray, np.ndarray],
+           resolution: float) -> tuple[np.ndarray, ...]:
+    """Per ceiling triangle the share that is bridged and its longest crossing; then the
+    samples that say so: their centres, areas and crossings."""
+    small, parent = refine_tracked(tris, resolution)
+    pts, area = small.mean(axis=1), Mesh(small).areas
+    span = _crossings(pts[:, :2], *rim_)
+    ok = np.isfinite(span)
+    share = (np.bincount(parent, area * ok, len(tris))
+             / np.maximum(np.bincount(parent, area, len(tris)), 1e-30))
+    worst = np.full(len(tris), -np.inf)
+    np.maximum.at(worst, parent[ok], span[ok])
+    return share, np.where(np.isfinite(worst), worst, np.nan), pts, area, span
 
 
 def patches(member: np.ndarray, nb: np.ndarray) -> np.ndarray:
@@ -138,11 +166,12 @@ def patches(member: np.ndarray, nb: np.ndarray) -> np.ndarray:
 
 
 def rim(patch: np.ndarray, member: np.ndarray, nb: np.ndarray, faces: np.ndarray,
-        verts: np.ndarray, hangs: np.ndarray, bed_z: float | None = None
-        ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        verts: np.ndarray, hangs: np.ndarray, bed_z: float | None = None,
+        buried: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The rim edges of a patch, ``(start (m, 3), end (m, 3), held (m,))``. An edge is HELD
     when the triangle across it runs down from it and does not hang itself, or (given
-    ``bed_z``) when the edge lies on the bed."""
+    ``bed_z``) when the edge lies on the bed. It is held too where the triangle across it is
+    ``buried``: there the patch meets another body (or whatever else holds it)."""
     z = verts[:, 2]
     seg_a, seg_b, held = [], [], []
     for k in range(3):
@@ -161,7 +190,8 @@ def rim(patch: np.ndarray, member: np.ndarray, nb: np.ndarray, faces: np.ndarray
                   else np.maximum(z[v0], z[v1]) <= bed_z + 1e-4)
         seg_a.append(verts[v0])
         seg_b.append(verts[v1])
-        held.append((ok & runs_down) | on_bed)
+        meets = np.zeros(len(tt), dtype=bool) if buried is None else (uu >= 0) & buried[uu]
+        held.append((ok & runs_down) | on_bed | meets)
     if not seg_a:
         return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0, dtype=bool)
     return np.concatenate(seg_a), np.concatenate(seg_b), np.concatenate(held)

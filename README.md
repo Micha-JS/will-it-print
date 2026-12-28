@@ -12,8 +12,8 @@ $ will-it-print demo_pot_thin.stl --profile p1s-petg --use watertight
 demo_pot_thin.stl  (p1s-petg: Bambu Lab P1S, PETG)
   1792 triangles, volume 33.2 cm³
   ✓ Closed               yes (open 0, overshared 0, flipped 0, shells 1)
-  ✗ Walls                watertight needs 3 lines; thinnest 0.92 mm; lines held by area 2: 47%, ≥3: 53%
-      ✗ thinnest wall 0.92 mm = 2 line(s) at (39.2 × 7.7 × 3.0); watertight needs 3 lines (under 1.19 mm fails): 15241.6 mm² of surface is that thin
+  ✗ Walls                watertight needs 3 lines; thinnest 0.92 mm; lines held by area 2: 45%, ≥3: 55%
+      ✗ thinnest wall 0.92 mm = 2 line(s) at (-39.3 × 7.4 × 3.0); watertight needs 3 lines (under 1.19 mm fails): 14625.8 mm² of surface is that thin
   ✓ Floors & roofs       watertight needs 5 layers; thinnest 2.00 mm; layers held by area ≥5: 100%
   ✓ Fine details         thinnest tip 0.92 mm
   ! Overhangs & bridges  <=45° 92.1%  45-55° 0.0%  >55° 7.9%; 1 spot(s) to fix
@@ -68,8 +68,10 @@ A **3MF** is checked part by part, each the way it lies on the plate. From Bambu
 Orca, modifiers, negative volumes and parts switched off are left out (tested with a file
 saved by Bambu Studio 2.8). Other slicers' modifiers are not told apart yet.
 
-It exits with `0` when nothing is wrong, `1` when something is (so it can stop a CI job or an
-export script), and `2` when a file or flag can't be read.
+It exits with `0` when there is no error, `1` when there is one (so it can stop a CI job or
+an export script), and `2` when a file or flag can't be read, the card can't be drawn or
+Bambu Studio doesn't run. Warnings alone give `0`. With several files, the readable ones are
+still reported.
 
 From Python:
 
@@ -87,15 +89,15 @@ for name, mesh in read_parts("plate.3mf"):        # an STL gives one part
 
 | Check | Question | How |
 |---|---|---|
-| **Watertight** | Will the slicer have to guess? | Every edge shared by exactly two triangles running opposite ways; open edges, internal walls, flipped triangles and inside-out meshes are errors. |
+| **Watertight** | Will the slicer have to guess? | Every edge shared by exactly two triangles running opposite ways; open edges, internal walls, flipped triangles, bodies turned inside out and sheets without thickness are errors. The components of a 3MF object are checked one by one; where they touch or overlap they are measured as the one part the slicer prints. |
 | **Wall** | Is there enough to extrude? | Wherever two surfaces face each other across material with nearly parallel faces, their distance — exact on the mesh, not vertex to vertex. Judged in **line widths**. A speck under 0.5 mm² (where a groove runs out against a wall, say) is only mentioned. |
 | **Floor / roof** | Enough layers? | The same, for surfaces lying flat. Judged in **layer heights**. |
-| **Slender** | Will it wobble or buckle? | Horizontal sections every 0.5 mm, each island's stiffness as an equivalent thickness (a fin: its thickness; a pin: 0.87 × its diameter; a pot: about its diameter, so a pot wall never counts). A pillar or fin standing free more than **10 times** its thickness is a warning. With `--use load`, plates off the bed spanning more than **50 times** their thickness are too. Both numbers are proposals, not measured, and live in the profile (`slender_ratio`, `sag_ratio`). |
-| **Edges** | Just a sharp tip? | Knife edges and chamfer tips always run out to zero. They are listed, never failed: the slicer prints them down to one line. |
-| **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed and without bridges. What is too steep is listed **spot by spot**: area, where, steepest angle, and how far it sticks out from where it is held. Each spot is told by its shape — a ledge, a slope, a round hole lying flat, a rounded edge — and gets the fix that suits it; a spot no steeper than 55°, a hole up to Ø 8 mm or a ledge of two lines prints as is and is only counted, one line per reason. |
+| **Slender** | Will it wobble or buckle? | Horizontal sections every 0.5 mm, each island's stiffness as an equivalent thickness (a fin: its thickness; a pin: 0.87 × its diameter; a pot: about its diameter, so a pot wall never counts). A pillar or fin with more than **10 times** its thickness standing free above it is a warning; a cone, thin only at its tip, is not. With `--use load`, plates off the bed spanning more than **50 times** their thickness are too. Both numbers are proposals, not measured, and live in the profile (`slender_ratio`, `sag_ratio`). |
+| **Edges** | Just a sharp tip? | Knife edges and chamfer tips always run out to zero. They are listed, never failed: the slicer prints them down to one line. A pin or rib with parallel sides under the narrowest line is a wall, not an edge. |
+| **Overhang** | Does it need support? | Down-facing area by angle **from vertical** (like your slicer), weighted by area, without the face on the bed and without bridges. What is too steep is listed **spot by spot**: area, where, steepest angle, and how far it sticks out from where it is held. Each spot is told by its shape — a ledge, a slope, a round hole lying flat, a rounded edge — and gets the fix that suits it; a spot no steeper than 55°, a hole up to Ø 8 mm or a ledge of two lines prints as is and is only counted, one line per reason. Whatever starts in the air — a peg or a wedge hanging down — is listed however small or steep it is. |
 | **Bridges** | Can it span the gap? | A flat ceiling counts as a bridge where a straight line through it lands on a wall at **both** ends. Its span is judged against the profile; a ledge held on one side stays an overhang. |
 | **Another side** | Would it print better turned? | When overhangs need fixing, the part is tried upside down and on each of its four sides. A side that leaves at most 70 % to fix, still stands on 25 mm² and fits the printer is suggested (an info line, and a tip on the card). |
-| **Size and bed** | Does it fit, will it stick? | Bounding box against the build volume; area touching the bed. |
+| **Size and bed** | Does it fit, will it stick? | Bounding box against the build volume; area touching the bed. A part under 5 mm or ten times the printer's size is probably in the wrong unit, and the report says so. |
 
 How the wall check tells a wall from a hole, a corner or a chamfer is explained at the top of
 [`wall.py`](https://github.com/Micha-JS/will-it-print/blob/main/src/will_it_print/wall.py); the overhang convention at the top of
@@ -144,7 +146,8 @@ using the Bambu Studio presets the profile names (`[slicer]`; `p1s-petg` has the
 PETG Basic at 0.20 mm), or the ones you pick with `--slice-process` / `--slice-filament`
 (your own presets work too). A **Slicer** group then gives grams and print time, what
 support would add, and anything Bambu Studio warns about ("floating cantilever"). If Bambu
-Studio cannot slice the part at all, that is an error. Set `WIP_BAMBU` if it is not in its
+Studio cannot slice the part at all, that is an error; if it does not run at all, the report
+comes without the group and the exit code is `2`. Set `WIP_BAMBU` if it is not in its
 usual place. The numbers are Bambu's estimate with those presets: good for comparing
 parts, not a promise to the minute. How the command line is driven, and its pitfalls, is
 written at the top of [`slicer.py`](https://github.com/Micha-JS/will-it-print/blob/main/src/will_it_print/slicer.py).

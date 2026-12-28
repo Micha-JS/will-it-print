@@ -1,9 +1,13 @@
 """Run every check against a profile and turn the numbers into findings."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from . import orient, slicer
+from .bodies import expose
 from .manifold import ManifoldResult, check_manifold
 from .mesh import Mesh
 from .orient import POSES
@@ -11,14 +15,15 @@ from .overhang import Island, OverhangResult, check_overhang
 from .profiles import Limits, Profile
 from .slender import Column, Plate, find_columns, find_plates
 from .slicer import SliceResult
-from .wall import LIMIT_TOL_MM, WallResult, check_wall
+from .wall import LIMIT_TOL_MM, SPECK_MM2, WallResult, check_wall
 
 ERROR, WARNING, INFO = "error", "warning", "info"
 SHOWN_SPOTS = 5            # overhang spots listed one by one, largest first
-# A thin spot smaller than this (mm² of surface) is only mentioned: about one line width by
-# one mm. Such a speck is where a groove runs out against a wall or a tip that slipped past
-# the edge rule (0.21 mm over 0.1 mm² on a real pot); the slicer leaves it off or fills it.
-SPECK_MM2 = 0.5
+MIN_RESOLUTION_MM = 0.05   # finer sampling than this only costs time and memory
+MAX_SAMPLES = 4_000_000    # a surface that would give more is sampled more coarsely
+TINY_MM, SMALL_MM = 1.0, 5.0   # a part no larger than this: an error, a warning
+HUGE = 10.0                # x the build volume's longest side: not measured any further
+HUGE_MM = 5000.0           # the same for a profile without a build volume
 
 
 def thin_severity(wal: WallResult, kind: str, lo: float, rec: float) -> tuple[str, str] | None:
@@ -79,6 +84,8 @@ class Report:
     columns: list[Column] = field(default_factory=list)   # most slender first
     plates: list[Plate] = field(default_factory=list)     # (only looked for under load)
     slice: SliceResult | None = None                      # from --slice
+    mesh: Mesh | None = field(default=None, repr=False)
+    # what the overhang and wall arrays are about: the input, some triangles split
 
     @property
     def ok(self) -> bool:
@@ -129,13 +136,30 @@ def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
     """Every check of ``mesh`` against ``profile``. ``uses``: what the part is for
     ("decor", "watertight", "load", or several; default the profile's), which sets the
     wall lines and floor layers it needs. ``turn`` also tries the part on its other sides
-    when its overhangs need fixing (a few more overhang checks)."""
+    when its overhangs need fixing (a few more overhang checks). ValueError for a mesh
+    without triangles or a ``resolution`` that is no length."""
+    if not len(mesh) or not np.isfinite(mesh.tris).all():
+        raise ValueError("nothing to check: no triangles, or a coordinate is not a number")
+    if not math.isfinite(resolution) or resolution < MIN_RESOLUTION_MM:
+        raise ValueError(f"resolution must be at least {MIN_RESOLUTION_MM:g} mm")
     lims = profile.limits(uses)
     lo, hi = mesh.bounds
     size = [float(x) for x in hi - lo]
     man = check_manifold(mesh)
+    # Far too big for the printer is a wrong unit or the wrong file: say so, and don't
+    # measure square metres of it at 1 mm.
+    huge = max(size) > (HUGE * max(profile.build_volume_mm) if profile.build_volume_mm
+                        else HUGE_MM)
+    asked = resolution
+    resolution = max(resolution, math.sqrt(float(mesh.areas.sum()) / (0.35 * MAX_SAMPLES)))
+    if huge:
+        wall = turn = False
+        resolution = max(resolution, max(size) / 200.0)
+    if not man.open_edges and not man.flipped_edges:     # else inside and outside are guesses
+        mesh = expose(mesh, resolution)
     ovh = check_overhang(mesh, profile.max_overhang_deg, bridge_max_mm=profile.bridge_max_mm,
                          resolution=resolution)
+    mesh = ovh.mesh
     wal = None
     if wall:
         lw, h = profile.line_width_mm * profile.line_squeeze, profile.layer_height_mm
@@ -149,9 +173,10 @@ def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
                                             for k in range(1, lims.floor_layers + 1)}},
                                 "edge": {"line": profile.line_width_mm}},
                          max_mm=max(3.0, 2.0 * lims.recommended_wall_mm),
-                         resolution=resolution, edge_pad=profile.line_width_mm)
+                         resolution=resolution, edge_pad=profile.line_width_mm,
+                         min_line=profile.min_line_mm)
     r = Report(profile=profile, size_mm=size, manifold=man, overhang=ovh, wall=wal,
-               limits=lims)
+               limits=lims, mesh=mesh)
     if wal is not None:
         r.columns = [c for c in find_columns(mesh, min_thickness=profile.min_line_mm)
                      if c.ratio > profile.slender_ratio]
@@ -172,11 +197,29 @@ def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
                     "winding: some triangles face the wrong way"))
     if man.volume_mm3 < 0:
         add(Finding(ERROR, "manifold", "negative volume: the mesh is inside out"))
+    elif man.inverted_shells:
+        add(Finding(ERROR, "manifold", f"{man.inverted_shells} shell(s) inside out: a body "
+                    "whose triangles all face inward"))
+    if man.sheet_shells:
+        add(Finding(ERROR, "manifold", f"{man.sheet_shells} shell(s) without thickness: "
+                    "sheets, nothing to print"))
     if man.degenerate:
         add(Finding(WARNING, "manifold", f"{man.degenerate} degenerate (zero-area) triangle(s)"))
-    if man.shells > 1:
+    if man.shells > (1 if mesh.bodies is None else len(np.unique(mesh.bodies))):
         add(Finding(WARNING, "manifold", f"{man.shells} separate shells: several bodies, "
                     "or an enclosed void"))
+
+    # --- a size that says the units are wrong
+    units = "an STL has no units, mm are assumed: was it saved in {}?"
+    if max(size) < SMALL_MM:
+        add(Finding(ERROR if max(size) < TINY_MM else WARNING, "size",
+                    f"only {max(size):.3g} mm large: " + units.format("inches or metres")))
+    elif huge:
+        add(Finding(ERROR, "size", f"{max(size):.0f} mm large, not measured further: "
+                    + units.format("micrometres")))
+    if resolution > asked and not huge:
+        add(Finding(INFO, "size", f"a very large surface: measured every {resolution:.1f} mm "
+                    f"instead of every {asked:g} mm"))
 
     # --- build volume
     if profile.build_volume_mm:
@@ -198,10 +241,15 @@ def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
 
     # --- overhangs, spot by spot (bridges are already out)
     lim_deg, small = profile.max_overhang_deg, profile.min_overhang_mm2
-    tiny = [i for i in ovh.islands if i.area_mm2 < small]
     fix, fine = to_fix_spots(ovh, profile)
+    judged = {k for k, _ in fix + fine}
+    tiny = [i for k, i in enumerate(ovh.islands) if k not in judged]
     for k, i in fix[:SHOWN_SPOTS]:
         sev, hint = spot_hint(i, profile)
+        if i.kind == "tip":
+            add(Finding(sev, "overhang", f"spot {k + 1}: at ({_fmt3(i.at_mm)}), "
+                        f"{i.z_mm:.1f} mm above the bed: {hint}"))
+            continue
         add(Finding(sev, "overhang", f"spot {k + 1}: {i.area_mm2:.0f} mm² steeper than "
                     f"{lim_deg:g}° at ({_fmt3(i.at_mm)}), steepest {i.steepest_deg:.0f}°: "
                     f"{hint}"))
@@ -336,10 +384,14 @@ GENTLE_DEG = 10.0
 def to_fix_spots(ovh: OverhangResult, profile: Profile
                  ) -> tuple[list[tuple[int, Island]], list[tuple[int, Island]]]:
     """The overhang spots over the profile's minimum area, as ``(index, island)``, largest
-    first: those that need fixing, and those that print as they are."""
+    first: those that need fixing, and those that print as they are. A floating spot
+    counts from the size of one line squared: small, but it starts in the air."""
     fix, fine = [], []
     for k, i in enumerate(ovh.islands):
-        if i.area_mm2 >= profile.min_overhang_mm2:
+        least = profile.min_overhang_mm2
+        if i.floating:
+            least = 0.0 if i.kind == "tip" else min(least, profile.line_width_mm ** 2)
+        if i.area_mm2 >= least:
             (fine if spot_hint(i, profile)[0] == INFO else fix).append((k, i))
     return fix, fine
 
@@ -354,6 +406,11 @@ def _fine_reason(i: Island, profile: Profile) -> str:
 def spot_hint(i: Island, profile: Profile) -> tuple[str, str]:
     """``(severity, what to do)`` for one overhang spot, by its kind."""
     reach = i.reach_mm
+    if i.kind == "tip":
+        return WARNING, ("the lowest point of something hanging down: it starts in the air; "
+                         "support, or turn the part")
+    if i.floating and i.kind in ("ledge", "slope"):
+        return WARNING, "starts in the air: support, or turn the part"
     if i.steepest_deg <= profile.max_overhang_deg + GENTLE_DEG:
         return INFO, (f"at most {profile.max_overhang_deg + GENTLE_DEG:g}°: prints, a little "
                       "rougher underneath")

@@ -6,7 +6,8 @@ An object is either a ``<mesh>`` (vertices and triangles by index) or a list of
 ``<component>``s, each another object under a transform. Bambu Studio and Orca keep every
 object's mesh in a file of its own (``3D/Objects/object_1.model``) and point to it with
 the production extension's ``p:path``. Every transform on the way down is applied, so a
-part comes out the way it lies on the plate.
+part comes out the way it lies on the plate. Which component a triangle came from is kept
+(``Mesh.bodies``): components may touch or overlap, the slicer prints them as one.
 
 Read: every build item whose object is a printed model (``type="model"``, the default)
 and that is not switched off (``printable="0"``, as Bambu Studio writes it). Supports and
@@ -20,13 +21,14 @@ from __future__ import annotations
 
 import posixpath
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import numpy as np
 
-from .mesh import Mesh
+from .mesh import Mesh, checked
 
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
@@ -47,7 +49,17 @@ class _Object:
 
 
 def read_3mf(path: str | Path) -> list[tuple[str, Mesh]]:
-    """``[(name, mesh), ...]``: one per printed build item, in mm, transforms applied."""
+    """``[(name, mesh), ...]``: one per printed build item, in mm, transforms applied.
+    ValueError when the file is damaged or places nothing."""
+    try:
+        return _read(path)
+    except (zlib.error, zipfile.BadZipFile, ET.ParseError, EOFError, RuntimeError, KeyError,
+            TypeError) as e:
+        # RuntimeError: an encrypted zip; TypeError: a number missing in the XML
+        raise ValueError(f"{path}: damaged 3MF ({type(e).__name__}: {e})") from e
+
+
+def _read(path: str | Path) -> list[tuple[str, Mesh]]:
     with zipfile.ZipFile(path) as z:
         names = set(z.namelist())
         root = _root_model(z, names)
@@ -79,15 +91,17 @@ def read_3mf(path: str | Path) -> list[tuple[str, Mesh]]:
             if obj.kind != "model" or item.get("printable") == "0":
                 continue
             skip = {(p, part) for p, part in _parts_of(obj, skip_cfg.get(oid, set()))}
-            tris = _flatten(obj, model, _transform(item.get("transform"), scale), objects, 0,
-                            skip)
-            if not len(tris):
+            pieces = _flatten(obj, model, _transform(item.get("transform"), scale), objects, 0,
+                              skip)
+            if not pieces:
                 continue
+            bodies = (np.repeat(np.arange(len(pieces)), [len(t) for t in pieces])
+                      if len(pieces) > 1 else None)
             name = obj.name or names_cfg.get(oid) or f"object {oid}"
             seen[name] = seen.get(name, 0) + 1
             if seen[name] > 1:
                 name = f"{name} ({seen[name]})"
-            parts.append((name, Mesh(tris)))
+            parts.append((name, checked(Mesh(np.concatenate(pieces), bodies), path)))
     if not parts:
         raise ValueError(f"{path}: the 3MF places no printable object")
     return parts
@@ -188,7 +202,8 @@ def _transform(text: str | None, scale: float = 1.0) -> np.ndarray:
 
 
 def _flatten(obj: _Object, model: str, m: np.ndarray, objects, depth: int,
-             skip: set[tuple[str, str]]) -> np.ndarray:
+             skip: set[tuple[str, str]]) -> list[np.ndarray]:
+    """The triangles of ``obj``, one array per mesh in it."""
     if depth > MAX_DEPTH:
         raise ValueError("3MF components nest too deep (a loop?)")
     out = []
@@ -205,8 +220,8 @@ def _flatten(obj: _Object, model: str, m: np.ndarray, objects, depth: int,
             raise ValueError(f"3MF component points to object {oid}, not in {sub_model}")
         if sub.kind != "model" or (path, oid) in skip:
             continue
-        out.append(_flatten(sub, sub_model, m @ cm, objects, depth + 1, skip))
-    return np.concatenate(out) if out else np.zeros((0, 3, 3))
+        out += _flatten(sub, sub_model, m @ cm, objects, depth + 1, skip)
+    return out
 
 
 def _bambu_config(z: zipfile.ZipFile, names: set[str]

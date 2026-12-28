@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import textwrap
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -28,7 +29,9 @@ from .lint import (
 )
 from .mesh import Mesh
 from .overhang import BED_EPS_MM
+from .wall import refine_tracked
 
+DRAWN_PIECES = 40       # triangles are drawn no larger than this share of the part
 SHOWN_ROWS = 6          # table rows on the card; the rest are counted below it
 ROW_H = 0.1             # height of a row, in figure heights: three lines of text fit
 
@@ -38,10 +41,12 @@ _AMBER = np.array((0.96, 0.62, 0.10))
 _GREEN = np.array((0.20, 0.55, 0.30))
 _SEV = {ERROR: _RED, WARNING: _AMBER}
 
-KIND_TITLE = {"ledge": "Ledge in the air", "slope": "Overhang too steep",
+KIND_TITLE = {"tip": "Starts in the air", "ledge": "Ledge in the air",
+              "slope": "Overhang too steep",
               "hole": "Round hole lying flat", "rounded": "Rounded underside",
               "foot": "Rounded bottom edge"}
-KIND_FIX = {"ledge": "45° chamfer under it, or a pillar at its end → a bridge",
+KIND_FIX = {"tip": "support, or turn the part",
+            "ledge": "45° chamfer under it, or a pillar at its end → a bridge",
             "slope": "make it 45° or steeper, or a chamfer under it",
             "hole": "give it a teardrop top (a 45° point)",
             "rounded": "a 45° chamfer under it, or support",
@@ -69,6 +74,7 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
     bridges with their place on the part, too little on the bed, then the findings that
     have no place (mesh, size, slicer)."""
     prof, ovh, wal = r.profile, r.overhang, r.wall
+    mesh = r.mesh or mesh
     rows: list[Problem] = []
     cen = mesh.tris.mean(axis=1)
 
@@ -92,7 +98,7 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
             else:
                 held, need, unit = layers_held(tmin, prof), r.limits.floor_layers, "layers"
             rows.append(Problem(sev, title, f"{tmin:.2f} mm = {held} {unit}",
-                                f"{r.limits.label}: {need} {unit}",
+                                f"min {lim:.2f} mm ({r.limits.label})",
                                 f"make it {rec:.2f} mm ({need} {unit}) or thicker",
                                 samples=bad, points=scen[bad & (t <= tmin + 0.05)]))
 
@@ -102,6 +108,8 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
         measured, limit = f"{i.steepest_deg:.0f}°", f"max {prof.max_overhang_deg:g}°"
         if i.kind == "hole":
             measured, limit = f"Ø {i.diameter_mm:.1f} mm", "Ø 8 mm prints as is"
+        elif i.kind == "tip":
+            measured, limit = f"{i.z_mm:.1f} mm up", "on the bed"
         elif i.kind in ("foot", "rounded"):
             measured = f"R {i.diameter_mm / 2:.1f} mm"
         elif i.reach_mm is None:
@@ -152,6 +160,22 @@ def problems(mesh: Mesh, r: Report) -> list[Problem]:
     return rows
 
 
+class PlotError(RuntimeError):
+    """The card cannot be drawn: no matplotlib, or a file it cannot write."""
+
+
+def check_target(path: str) -> None:
+    """PlotError when ``path`` is no place for a card; asked before the long checks run."""
+    plt = _pyplot()
+    known = plt.figure().canvas.get_supported_filetypes()
+    plt.close()
+    kind = Path(path).suffix.lstrip(".").lower() or "png"
+    if kind not in known:
+        raise PlotError(f"{path}: cannot write .{kind}; use .png")
+    if not Path(path).absolute().parent.is_dir():
+        raise PlotError(f"{path}: the folder does not exist")
+
+
 def card(mesh: Mesh, r: Report, path: str, *, title: str | None = None,
          elev: float = -20.0, azim: float = -60.0) -> None:
     """Write the report card for one part to ``path`` (PNG)."""
@@ -175,7 +199,8 @@ def card(mesh: Mesh, r: Report, path: str, *, title: str | None = None,
         sub.append(f"{n_err} must fix")
     if n_warn:
         sub.append(f"{n_warn} should fix")
-    fig.text(0.03, 0.895, "  ·  ".join(sub), fontsize=10.5, color="0.35")
+    fig.text(0.03, 0.895, "  ·  ".join(sub), fontsize=10.5, color="0.35",
+             parse_math=False)          # a $ in a file name is a $
 
     # one chip per group: its title in the colour of its worst finding
     chip = {ERROR: _RED * 0.85, WARNING: _AMBER * 0.9, OK: _GREEN, SKIPPED: np.full(3, 0.6)}
@@ -210,7 +235,7 @@ def card(mesh: Mesh, r: Report, path: str, *, title: str | None = None,
         # a finding without numbers (a broken mesh, the slicer) has those columns for its text
         col, width = ("fix", 25) if p.measured or p.limit else ("measured", 55)
         fig.text(x0 + cx[col], y, "\n".join(_wrap(p.fix, width)), fontsize=10.5,
-                 va="center", linespacing=1.2)
+                 va="center", linespacing=1.2, parse_math=False)
         y -= ROW_H / 2
         fig.add_artist(plt.Line2D([x0, 0.985], [y, y], color="0.9", lw=0.8))
     if len(rows) > len(shown):
@@ -237,17 +262,10 @@ def draw_part(fig, rect, mesh: Mesh, r: Report, rows: list[Problem], *,
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
     eye = _view_dir(elev, azim)
-    wal = r.wall
-    if wal is not None and wal.sample_tris is not None and wal.sample_parent is not None:
-        tris, parent = wal.sample_tris, wal.sample_parent      # finer: thin bands show
-    else:
-        tris, parent = mesh.tris, np.arange(len(mesh))
-    col = np.tile(_GREY, (len(tris), 1))
-    for p in rows:
-        if p.samples is not None and len(p.samples) == len(tris):
-            col[p.samples] = _SEV[p.severity]
-        if p.tris is not None:
-            col[p.tris[parent]] = _SEV[p.severity]
+    tris, col = _coloured(r.mesh or mesh, r, rows)
+    if r.manifold.watertight and r.manifold.volume_mm3 > 0:     # the back cannot be seen
+        front = _unit_normals(tris) @ eye > 0
+        tris, col = tris[front], col[front]
     shade = 0.6 + 0.4 * np.abs(_unit_normals(tris) @ eye)
     ax = fig.add_axes(rect, projection="3d")
     # no antialiasing: matplotlib has no depth test, and soft edges let the back show
@@ -287,14 +305,41 @@ def _wrap(text: str, width: int) -> list[str]:
     return textwrap.wrap(text, width, max_lines=3, placeholder=" …")
 
 
+def _coloured(mesh: Mesh, r: Report, rows: list[Problem]) -> tuple[np.ndarray, np.ndarray]:
+    """The triangles to draw and their colours. Where a thin wall is marked, the wall check's
+    small samples are drawn, so a thin band shows; the rest is cut only as fine as
+    matplotlib needs to sort front from back."""
+    wal = r.wall
+    fine = np.zeros(len(mesh), dtype=bool)
+    if wal is not None and wal.sample_tris is not None:
+        for p in rows:
+            if p.samples is not None:
+                fine[wal.sample_parent[p.samples]] = True
+    lo, hi = mesh.bounds
+    rest = np.flatnonzero(~fine)
+    tris, parent = refine_tracked(mesh.tris[rest], float((hi - lo).max()) / DRAWN_PIECES)
+    parent = rest[parent]
+    n = len(tris)
+    if fine.any():
+        shown = np.flatnonzero(fine[wal.sample_parent])
+        tris = np.concatenate([tris, wal.sample_tris[shown]])
+        parent = np.concatenate([parent, wal.sample_parent[shown]])
+    col = np.tile(_GREY, (len(tris), 1))
+    for p in rows:
+        if p.samples is not None and fine.any():
+            col[n:][p.samples[shown]] = _SEV[p.severity]
+        if p.tris is not None:
+            col[p.tris[parent]] = _SEV[p.severity]
+    return tris, col
+
+
 def _pyplot():
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
     except ImportError as e:            # pragma: no cover
-        raise SystemExit("will-it-print: --png needs matplotlib: "
-                         "pip install 'will-it-print[plot]'") from e
+        raise PlotError("needs matplotlib: pip install 'will-it-print[plot]'") from e
     return plt
 
 
