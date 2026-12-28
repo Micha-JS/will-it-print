@@ -203,6 +203,9 @@ def lint(mesh: Mesh, profile: Profile, *, uses: str | list[str] | None = None,
     if man.sheet_shells:
         add(Finding(ERROR, "manifold", f"{man.sheet_shells} shell(s) without thickness: "
                     "sheets, nothing to print"))
+    if man.crumb_shells:
+        add(Finding(INFO, "manifold", f"{man.crumb_shells} crumb(s) under {SPECK_MM2:g} mm², "
+                    "flat or inside out: the slicer leaves them off"))
     if man.degenerate:
         add(Finding(WARNING, "manifold", f"{man.degenerate} degenerate (zero-area) triangle(s)"))
     if man.shells > (1 if mesh.bodies is None else len(np.unique(mesh.bodies))):

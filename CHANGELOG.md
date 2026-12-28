@@ -3,6 +3,34 @@
 Newest first. While the version starts with 0, a minor release may change limits, profile
 fields or the JSON output; it says so under "Changed".
 
+## 0.4.4 (2026-12-28)
+
+From a second review, of the changes in 0.4.3: 10 findings, each fixed and with a test. 0.4.3
+was only released on GitHub; on PyPI this version follows 0.4.2.
+
+### Fixed: verdicts
+
+- Parts made of several bodies: the border between two bodies is worked out exactly instead of
+  sampled. On large triangles a ledge of 380 mm² was passed over, and a tip inside another body
+  was reported as hanging in the air.
+- A body holds another one up only where it has material just below it. A shelf with a strip
+  along its free end passed as a bridge. Undersides that carry on in the next body at the same
+  height count as one ceiling.
+- Crumbs under 0.5 mm² that a CAD program leaves behind, flat or inside out, no longer fail a
+  part; they are only mentioned.
+- Small studs are judged one by one, not by the sum of their surfaces.
+- If only Bambu Studio's run with support fails, `--slice` still shows the numbers without.
+
+### Fixed: speed
+
+- Parts with touching, overlapping or crossing bodies, with many voids, or with walls just over
+  3 mm were several times slower in 0.4.3, or did not finish. Most are back to the speed of
+  0.4.2; many crossing rods still take longer.
+
+### Changed
+
+- `--json`: new field `crumb_shells` under `manifold`.
+
 ## 0.4.3 (2026-12-28)
 
 From a review of the whole code: 21 findings, each fixed and with a test. Limits and profiles
